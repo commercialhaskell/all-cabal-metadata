@@ -3,6 +3,7 @@ all-versions:
 - 1.1.2
 - 1.2.0
 - 1.3.0
+- 1.4.0
 author: pe200012
 basic-deps:
   base: '>=4.7 && <4.22'
@@ -14,6 +15,7 @@ basic-deps:
   crypton: '>=1.0 && <1.1'
   crypton-connection: '>=0.4 && <0.5'
   crypton-x509: '>=1.7 && <1.8'
+  data-default: '>=0.7 && <0.9'
   dhall: '>=1.42 && <1.43'
   directory: '>=1.3 && <1.4'
   filepath: '>=1.4 && <1.6'
@@ -47,6 +49,45 @@ changelog: |
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   and this project adheres to the
   [Haskell Package Versioning Policy](https://pvp.haskell.org/).
+
+  ## [1.4.0] - 2026-11-29
+
+  ### Upgrade notes
+  - **Supervisor**: on `FAIL_NOT_LOGGED_IN` from `still_alive`, the client now exits with status 1 instead of continuing; have the supervisor restart it on failure
+  - **Startup**: the client now refuses to start with an empty `Filesystem` or `SQLite` cache while more than 20 static ranges are assigned, or on `Filesystem` if the disk cannot hold the cache size
+  - **Image proxy**: a proxy set on the H@H settings page now takes effect; clear it there if the proxy is unreachable
+  - **Release archives** no longer contain `migrate-to-r2` or `hath-bench`
+  - **`client-login`**: delete `version`, `proxy` and `lruCacheSize`, with their types and defaults, to silence the warning on startup (see Deprecated)
+  - **Library API**: exports and signatures changed (see Changed)
+
+  ### Added
+  - Multi-arch Docker image (`ghcr.io/pe200012/hs-hath`, `linux/amd64` and `linux/arm64`) on distroless nonroot, plus `compose.yaml`
+  - `--version` reads `HATH_BUILD_COMMIT` at compile time when set
+  - Windows build support and `hs-hath-<version>-windows-x64.zip` release archives (Ctrl+C and Ctrl+Break trigger graceful shutdown; closing the console window exits immediately)
+  - `Hath.Cache.FileStatus` module for cross-platform file status and mtime lookups
+  - RPC failover between the `rpc_server_ip` servers, as in the official client
+  - Image proxy from the H@H settings page, for cache misses, proxy tests and retried gallery downloads
+  - `ETag`, `If-None-Match` (304) and single byte ranges for cached files; `Cache-Control` adds `immutable`
+  - Filesystem backend: totals saved at shutdown and reused at start; SHA-1 check of a file last served over a week ago; `verify_cache` and `rescan_cache`
+  - Official startup checks: refuse an empty cache with more than 20 static ranges, and a disk too small for the cache size
+  - No caching while less than `diskremaining_bytes` (at least 100 MiB) would be left free; gallery downloads pause under `diskremaining_bytes` + 1000 MiB
+
+  ### Changed
+  - Release archives ship only `hs-hath` and `LICENSE` (build `migrate-to-r2` and `hath-bench` from source); Linux builds are static musl binaries for `amd64` and `arm64` without UPX
+  - `unix` dependency is gated to non-Windows targets
+  - Filesystem backend deletes blacklisted entries only if they are regular files
+  - A failed login waits 5 s before exiting, 15 min on `FAIL_STARTUP_LOOP`
+  - `FAIL_NOT_LOGGED_IN` from `still_alive` shuts down with exit status 1
+  - Requests that miss the same file share one upstream download
+  - Filesystem eviction works through the directory with the oldest file instead of rescanning the whole cache
+  - Library: `Hath.Cache.Filesystem` exports `openFsCache` and `evict` instead of `newFsCache` and `sweep`; `startServer` returns an `ExitCode`; `ServerOptions` has `skipStartupVerify`; `toldToStop` returns `Maybe Stop`; `locateResource` takes the settings and `fetchFile` the image proxy
+
+  ### Deprecated
+  - `version`, `proxy` and `lruCacheSize` in `client-login`: never used; they may now be omitted, trigger a warning if present, and will be removed
+  - Library: `Hath.Config` deprecates `version`, `proxy`, `lruCacheSize` and `ClientProxy`
+
+  ### Removed
+  - `service/` (personal VPN/tunnel Dockerfile and compose file)
 
   ## [1.3.0] - 2026-11-18
 
@@ -277,56 +318,61 @@ changelog-type: markdown
 description: |
   # hs-hath
 
-  A [Hentai@Home](https://ehwiki.org/wiki/Hentai@Home) client written in Haskell, also on [Hackage](https://hackage.haskell.org/package/hs-hath).
+  A [Hentai@Home](https://ehwiki.org/wiki/Hentai@Home) client written in Haskell, also on [Hackage](https://hackage.haskell.org/package/hs-hath). Supports local disk, SQLite, and S3-compatible (e.g. Cloudflare R2) cache backends, Dhall configuration, and Prometheus metrics at `/metrics`. Expect ~200 MiB RAM on average.
 
-  It caches files on the local disk, in an SQLite database, or in S3-compatible storage (such as Cloudflare R2), uses Dhall for configuration, and exposes Prometheus metrics at `/metrics`.
+  ## Install
 
-  ## Getting Started
+  Prebuilt static binaries for Linux (`amd64`, `arm64`) and Windows (`x64`) are available on [GitHub Releases](https://github.com/pe200012/hs-hath/releases).
 
-  ### Prerequisites
+  Multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/pe200012/hs-hath`. With [`compose.yaml`](compose.yaml):
 
-  * [Stack](https://docs.haskellstack.org/)
-  * SQLite 3
-  * The `openssl` command, only to run the test suite and `hath-bench`, which create certificates with it
+  ```sh
+  mkdir cache download
+  cp client-login.example client-login   # set clientId and key
+  echo HATH_PORT=443 > .env              # port from your H@H settings page
+  docker compose up -d
+  ```
 
-  ### Installation
+  To build from source, install [Stack](https://docs.haskellstack.org/) and SQLite 3, then run:
 
-  1. Build the project:
-     ```sh
-     stack build
-     ```
-  2. Copy `client-login.example` to `client-login` and fill in your credentials and paths:
-     ```sh
-     cp client-login.example client-login
-     ```
-     ```dhall
-     in  ClientConfig::{
-         , clientId = "<YOURID>"
-         , key = "<YOURKEY>"
-         , version = "176"
-         , downloadDir = "./download"
-         , cachePath = "./cache"
-         , cacheBackend = CacheBackend.CacheBackendFilesystem
-         , r2Config = None R2Config
-         }
-     ```
-     The example defines the record's types and defaults, so the file only names what differs. `version`, `proxy` and `lruCacheSize` are not read. `cacheBackend` is one of:
+  ```sh
+  stack build
+  ```
 
-     * `CacheBackendFilesystem`: files under `cachePath` (a directory) as `xxxx/<file id>`, sent straight from disk. The least recently served files are evicted to stay under the disk limit set on the H@H settings page.
-     * `CacheBackendSQLite`: files stored in the database file at `cachePath`. Nothing is evicted, and every cached file is checked against its hash at start unless `--skip-startup-verify` is given.
-     * `CacheBackendR2`: `r2Config = Some { r2Endpoint = "https://<account id>.r2.cloudflarestorage.com", r2Bucket = "<bucket>" }`, with `R2_ACCESS_KEY` and `R2_SECRET_KEY` in the environment. A hit is answered with a redirect to a presigned link; nothing is evicted.
+  ## Configuration
+
+  Copy `client-login.example` to `client-login` and fill it in. `hs-hath` reads `./client-login` unless given `-c FILE`.
+
+  ```dhall
+  in  ClientConfig::{
+      , clientId = "<YOURID>"
+      , key = "<YOURKEY>"
+      , downloadDir = "./download"
+      , cachePath = "./cache"
+      , cacheBackend = CacheBackend.CacheBackendFilesystem
+      , r2Config = None R2Config
+      }
+  ```
+
+  `version`, `proxy` and `lruCacheSize` are deprecated and have no effect. If your file still has them, delete them along with their types and defaults (see `client-login.example`).
+
+  `cacheBackend` options:
+
+  * `CacheBackendFilesystem`: stores and serves files from `cachePath`, evicting least recently served files to stay under the H@H disk limit.
+  * `CacheBackendSQLite`: stores files in an SQLite database at `cachePath`, with no eviction. Checks every file at startup unless `--skip-startup-verify` is passed.
+  * `CacheBackendR2`: serves hits via presigned redirects, with no eviction. Requires `r2Config = Some { r2Endpoint = "https://<account id>.r2.cloudflarestorage.com", r2Bucket = "<bucket>" }`, `R2_ACCESS_KEY` and `R2_SECRET_KEY` in the environment, and a store returning `ETag`, `Content-Length`, and `Last-Modified` (missing `ETag` fails cache writes).
 
   ## Usage
 
-  Run the client:
+  Start the client with `hs-hath` (or `stack exec hs-hath` when built with Stack). Run `hs-hath --help` for all CLI options.
 
-  ```sh
-  stack exec hs-hath
-  ```
+  On Windows, stop the client with Ctrl+C so it notifies the server; closing the console window terminates it immediately.
 
-  The configuration is read from `./client-login`; `-c FILE` names another file. `stack exec hs-hath -- --help` lists the other options.
+  With `docker run`, pass `-p <port>:<port>`, `--stop-timeout 45` (graceful shutdown takes up to 30s), and `-u <uid>:<gid>` matching the host files (default uid is `65532`).
 
-  Prometheus metrics are served at `/metrics`, and the settings the server assigned at `/admin/settings`, once `HATH_METRICS_TOKEN` is set in the environment (any long random string, for example from `openssl rand -hex 32`). A request must send it as `Authorization: Bearer <token>`; in Prometheus:
+  ## Metrics
+
+  Set `HATH_METRICS_TOKEN` (e.g. `openssl rand -hex 32`) to enable `/metrics` and `/admin/settings` with `Authorization: Bearer <token>`. Both endpoints return 404 when unset.
 
   ```yaml
   scrape_configs:
@@ -338,24 +384,25 @@ description: |
         - targets: ["<host>:<port>"]
   ```
 
-  Without the variable both paths answer 404, like any path the official client does not have.
+  ## Proxies and tunnels
 
-  ## Notes & Caveats
+  Behind a reverse proxy on a loopback or private address, pass `--trust-proxy-headers` so flood control reads client IPs from `X-Forwarded-For`. The connection limit does not apply behind a local proxy.
 
-  * **Memory usage**: Not optimized yet — expect ~200 MiB RAM on average.
-  * **S3 / Cloudflare R2**: The object store must return `ETag`, `Content-Length`, and `Last-Modified` headers; missing `ETag` will fail cache writes.
-  * **Reverse proxy**: Run with `--trust-proxy-headers`, which takes the reader's address from `X-Forwarded-For` when the proxy is on a loopback or private address. Flood control then counts readers, and server commands (`/servercmd/`) are taken from the RPC servers' addresses only. The connection limit sees only the peer's address and never refuses a local one, so it does not apply to a proxy on a local address.
-  * **Tunnels** (rathole, frp, a plain port forward that rewrites the source): hs-hath sees every connection come from a local address and cannot tell readers apart, so neither flood control nor the connection limit applies; limit connections where the tunnel meets the internet. A server command from a local address is accepted on its key alone.
-  * **Start-up**: If the server refuses `client_start` because another client is connected or the client id is in use, hs-hath exits. After any other failure (for example `FAIL_CONNECT_TEST`) it stays up without announcing itself, as the official client does, so that the port can be tested; restart it once the cause is fixed. A certificate with less than 24 h left is refused at start.
-  * **Galleries** are saved as `<downloadDir>/<title> [<gid>]`, or `[<gid>-<xres>x]` for a resized one, and `galleryinfo.txt` is written once all of a gallery's files are there.
+  With tunnels that rewrite the source IP (rathole, frp, port forwarding), every connection arrives from a local address, so flood control and connection limits do not apply and `/servercmd/` is authenticated by key alone. Rate-limit at the tunnel ingress.
+
+  ## Startup and exit conditions
+
+  * Run it under a supervisor that restarts it: it exits on a failed login and with status 1 on a lost session.
+  * Refuses to start with an empty `Filesystem` or `SQLite` cache while more than 20 static ranges are assigned, or on `Filesystem` if the disk cannot hold the cache size set on the H@H settings page.
+  * On a failed connection test, it stays running without announcing itself so the port can be tested.
 
   ## License
 
-  Distributed under the GPL-3.0 License. See [`LICENSE`](LICENSE).
+  GPL-3.0. See [`LICENSE`](LICENSE).
 description-type: markdown
-hash: 994e904a46d6ce4f3fc17d3612c55079994a518242c3f0b6c4bef6018a51d033
+hash: b134da3c87cf28b03a706695ddf4c5b749c3c3acaa6ceb78a4a6b60201430b0d
 homepage: https://github.com/pe200012/hs-hath#readme
-latest: 1.3.0
+latest: 1.4.0
 license-name: GPL-3.0-only
 maintainer: 1326263755@qq.com
 synopsis: A Haskell implementation of the Hentai@Home client
