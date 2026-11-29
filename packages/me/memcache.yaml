@@ -12,6 +12,7 @@ all-versions:
 - 0.4.2.0
 - 0.4.2.1
 - 0.5.0.0
+- 0.5.1.0
 author: David Terei <code@davidterei.com>
 basic-deps:
   base: '>=4.16 && <5'
@@ -22,12 +23,55 @@ basic-deps:
   hashable: '>=1.4.2.0'
   network: '>=3.1.4.0'
   network-uri: '>=2.6.4.2'
-  resource-pool: '>=0.2.3.2'
+  resource-pool: '>=0.2.3.2 && (<0.3 || >=0.4)'
   text: '>=1.2.5.0'
   time: '>=1.11.1.1'
   unliftio: '>=0.2.25.0'
   vector: '>=0.12.3.1'
 changelog: |
+  # 0.5.1.0 - November 29th, 2026
+
+  Fixes found after 0.5.0.0 (#46), with one new function. Some change
+  behaviour that callers can notice, listed first.
+
+  ## Behaviour changes
+
+  - `flush` sends `flush_all` to every server, including servers marked dead,
+    carries on past a server that fails, and throws the first failure at the
+    end. A server that is down now slows every flush (#105).
+  - A server at its connection limit is now retried and failed over, and
+    throws `ProtocolError (ServerError "Too many open connections")` instead of
+    `UnknownOp "ERROR"` or, with credentials, `InvalidAuthentication`. Other
+    `ERROR` replies keep their text in `UnknownOp` (#111).
+  - `getMany`, `setMany` and `deleteMany` give each reply in a batch its own
+    `optsServerTimeout`, instead of one for the whole batch (#112).
+  - `parseServerSpec` and `parseConfigurationEndpoint` reject a `memcached:`
+    URI without `//`, which used to mean the default server (#115).
+  - An ElastiCache refresh applies a configuration only if its version is
+    higher than that of the one applied last, and a version that can't be read
+    fails discovery (#109).
+  - `quit` stops an ElastiCache client's refresh thread, which also stops once
+    the client has been garbage collected (#108).
+
+  ## New
+
+  - `serverOpExpecting` in `Database.Memcache.Cluster` runs a request against
+    one server, marked dead or not (#105).
+
+  ## Fixes
+
+  - Values over 128 MiB, up to the 1 GiB that stores allow, can be read;
+    reading one used to mark the server dead (#110).
+  - Servers whose `sid` hashes collide are no longer treated as one server, so
+    batch operations send each its own keys (#107).
+  - Credentials may contain tabs, as memcached allows (#116).
+  - The bounds exclude resource-pool 0.3, which no CI job built (#113).
+
+  ## Documentation
+
+  - What memcached does with expirations of 2^31 or more (#106).
+  - The `StringException` and `ErrorCall` a client can throw (#114).
+
   # 0.5.0.0 - November 18th, 2026
 
   This release changes how a cluster routes keys to its servers, so upgrading
@@ -777,8 +821,17 @@ description: |
 
   Keys and values are strict `ByteString`s. Misses are returned as `Nothing`,
   while unexpected failures are thrown as a `MemcacheError` or a network
-  `IOException`. Operations that take a CAS `Version` skip the check when it is
-  `0`. `increment` and `decrement` create a missing key with the given initial
+  `IOException`. ElastiCache's `newClient` (see
+  [Amazon ElastiCache](#amazon-elasticache)) also throws a `StringException`,
+  from `UnliftIO.Exception`, when discovery fails on the configuration
+  endpoint's reply, such as an error reply or a configuration it can't use.
+  Settings the client can't use throw an `ErrorCall` instead: server options
+  that resource-pool rejects, such as `soNumResources` smaller than
+  `soNumStripes` with resource-pool 0.4 or later, when the client is created,
+  and a [Unix socket](#unix-sockets) path too long for the system, when an
+  operation connects to it.
+  Operations that take a CAS `Version` skip the check when it is `0`.
+  `increment` and `decrement` create a missing key with the given initial
   value, unless the expiration is `maxBound`. The
   [`Database.Memcache.Client`](https://hackage.haskell.org/package/memcache/docs/Database-Memcache-Client.html)
   documentation covers every operation, along with the timeouts, retries and
@@ -790,15 +843,15 @@ description: |
   server it uses (and authenticates, if credentials are set) every time.
   `M.withClient` closes a client's connections when an action ends, so use it
   around your whole program, a worker or a test, not around single requests.
-  Each server's pool holds one connection by default (with resource-pool 0.3,
-  one for each capability), so concurrent requests to the same server wait for
-  each other; see [Architecture Notes](#architecture-notes) to allow more. The
-  wait counts towards each attempt's `optsServerTimeout`. An attempt that runs
-  out of time while still waiting is retried like any failed attempt, but if it
-  was the last attempt, the operation fails with `Timeout` and the server isn't
-  marked dead. An attempt that runs out of time afterwards, while opening,
-  authenticating or using its connection, counts as a server failure, however
-  long it waited first.
+  Each server's pool holds one connection by default, so concurrent requests to
+  the same server wait for each other; see
+  [Architecture Notes](#architecture-notes) to allow more. The wait counts
+  towards each attempt's `optsServerTimeout`. An attempt that runs out of time
+  while still waiting is retried like any failed attempt, but if it was the last
+  attempt, the operation fails with `Timeout` and the server isn't marked dead.
+  An attempt that runs out of time afterwards, while opening, authenticating or
+  using its connection, counts as a server failure, however long it waited
+  first.
 
   A failed operation is retried, except that a request that mustn't be sent
   twice (`increment`, `decrement`, `append`, `prepend`, `add`, `delete`, and
@@ -814,6 +867,15 @@ description: |
   backend fails, so behind it, a request for a key on a failed backend marks the
   whole proxy dead: at once if the request mustn't be sent twice, and otherwise
   once its retries get the same reply.
+
+  memcached at its connection limit (`-c`, 1024 by default) answers a new
+  connection with `ERROR Too many open connections` and closes it. That is a
+  failure too, as a refused connection is. Nothing has been sent yet, so the
+  operation is retried, even one that mustn't be sent twice. Once every attempt
+  has got that reply, it fails with `ServerError` and the server is marked dead,
+  so in a cluster its keys go to other servers until `optsDeadRetryDelay` has
+  passed. Other `ERROR` replies, which memcached sends for a command it doesn't
+  know, fail at once with `UnknownOp`.
 
   ### Servers and authentication
 
@@ -838,6 +900,10 @@ description: |
     spec <- either fail pure (parseServerSpec "memcached://user:secret@cache1.internal:11211")
     mc <- M.newClient [spec] M.def
   ```
+
+  The `//` is required. Without it, as in `memcached:cache.example:11211` or
+  `memcached:/run/memcached.sock`, a URI has no host, port or credentials, so
+  `parseServerSpec` returns an error rather than the default server.
 
   The server must be started with `-Y <authfile>`, where the auth file holds one
   `username:password` line per user. This library connects without TLS, so
@@ -889,8 +955,22 @@ description: |
     mc <- EC.newClient M.def (60 * 1000000) endpoint
   ```
 
+  `M.quit` stops the thread, so that no refresh replaces the servers once their
+  connections are closed. The thread also stops once the client has been garbage
+  collected.
+
   Discovery connects to the configuration endpoint like any other server, so it
   fails for a cluster running a memcached older than 1.6.10.
+
+  Each configuration has a version, which goes up as nodes are added or
+  removed. A refresh applies a configuration only if its version is higher than
+  that of the one applied last, the first discovery's included, so that a reply
+  from an endpoint that hasn't caught up yet can't roll the node list back. A
+  version that goes backwards is then ignored until it passes the one applied
+  last, or the client is made again. AWS's own cluster client does the same,
+  except that its refreshes don't count the configuration it was made with, so
+  the first of them to read a configuration applies it even at a lower or the
+  same version.
 
   ### Upgrading from 0.4
 
@@ -959,15 +1039,27 @@ description: |
   own pool, and grabbing a connection from it (`Server.withSocket`) blocks other
   requests using that connection until the operation completes. `getMany`,
   `setMany` and `deleteMany` are the exception: they pipeline Meta Text requests
-  to each server in batches, each batch over one pooled connection.
+  to each server in batches of up to 256, each batch over one pooled connection.
+  Each reply in a batch has its own `optsServerTimeout`, as the single requests
+  the batch stands for would: the first reply's also covers waiting for a
+  connection and sending the batch, and each later reply's starts once the reply
+  before it has been read. So a server that sends each reply just in time can
+  hold a batch of n requests for about n + 1 timeouts per attempt. Meanwhile the
+  batch keeps its connection, so with the default pool of one connection (see
+  below), other requests to that server wait for it, and those that run out of
+  time waiting throw `Timeout` without marking the server down.
 
-  By default each server's pool holds a single connection (`soNumResources = 1`;
-  with resource-pool 0.3, one for each capability), so concurrent operations
-  against the same server wait for each other. Raising `soNumResources` in the
-  `ServerOptions` set through `optsServerOptions` allows concurrent operations
-  without requiring a separate pool implementation.
+  By default each server's pool holds a single connection
+  (`soNumResources = 1`), so concurrent operations against the same server wait
+  for each other. Raising `soNumResources` in the `ServerOptions` set through
+  `optsServerOptions` allows concurrent operations without requiring a separate
+  pool implementation.
 
   Either way, a pool is fine for now.
+
+  The package's bounds leave out resource-pool 0.3, whose pools have a stripe
+  for each capability, whatever `soNumStripes` is: a thread could then wait for
+  a connection while other stripes had room, or for one it held itself.
 
   ## Other clients
 
@@ -1046,9 +1138,9 @@ description: |
   - Joel McCracken
   - Steven Leiva
 description-type: markdown
-hash: 4bde7c34e8af1ed3e5e4dd71d81edcf25496e5459691241de293ea5c04398ee4
+hash: 2e4e48ee2bdce3cc8d4e76c5f740eb0f859516dbd6d88969c08fbe8cb20398fe
 homepage: https://github.com/dterei/memcache-hs#readme
-latest: 0.5.0.0
+latest: 0.5.1.0
 license-name: BSD-3-Clause
 maintainer: David Terei <code@davidterei.com>
 synopsis: A memcached client library.
