@@ -5,6 +5,7 @@ all-versions:
 - '0.5'
 - 0.5.1
 - '0.6'
+- 0.6.1
 author: Jens Petersen <juhpetersen@gmail.com>
 basic-deps:
   base: <5
@@ -12,6 +13,7 @@ basic-deps:
   directory: '>=0'
   extra: '>=0'
   filepath: '>=0'
+  optparse-applicative: '>=0'
   pretty-terminal: '>=0'
   process: '>=0'
   safe: '>=0'
@@ -26,6 +28,20 @@ basic-deps:
   xdg-basedir: '>=0'
 changelog: |
   # encapsule releases
+
+  ## 0.6.1 (2026-11-29)
+  - default session command is now bash --login
+  - add short `-c` option for `--cap`
+  - completion of capability names for `--cap` from the current config
+  - complete local image names and tags for `run` and `create`
+  - add `podman_opts` capability field for passing arguments directly to podman
+  - skip automatic SELinux relabeling for system mounts and with `label=disable`
+  - reject empty volume sources after environment-variable expansion
+  - additional capabilities added
+  - `backup`: just use --exclude-standard
+  - `enter` bugfix: pass running state to enterContainer
+  - `rm` now takes `--delete` option
+  - cleaner handling of init scriptlets
 
   ## 0.6 (2026-10-10)
   - make passwordless sudo setup opt-in with `--sudo` (replaces `--no-sudo`)
@@ -142,16 +158,24 @@ changelog-type: markdown
 description: |
   # encapsule
 
-  CLI tool to run developer containers, isolating your home directory and host from general effects inside the containers:
-  "encapsules" a project and/or temp home dir together with select "capabilities".
+  CLI tool to run developer containers, isolating your home directory and host
+  from general effects inside the containers: "encapsules" a project and/or
+  temp home dir together with select "capabilities".
 
   Originally derived from [toolbox-constrained](https://github.com/swick/toolbox-constrained).
 
   Run a ([toolbox](https://containertoolbx.org/)) container or image as
   an isolated podman container. Unlike with `toolbox create`, this does *not*
   bind-mount your home directory or integrate with the host by default.
-  You can explicitly choose what dir(s) or file(s) to mount or features to enable,
-  selecting user-configured "capabilities" that the encapsule container can access.
+  You can explicitly choose what dir(s) or file(s) to mount or features
+  to enable, selecting user-configured "capabilities" that
+  the encapsule container can access.
+
+  Note: for tool sandboxing I have personally since switched to using
+  [workcell](https://github.com/juhp/workcell) instead
+  (which uses Bubblewrap and also works inside a container), which avoids
+  the overhead of having to manage a separate container for sandboxing.
+  But I still use encapsule as a flexible replacement for toolbox.
 
   Most encapsule subcommands act on an image.
   - If you wish to use an existing toolbox container as a starting point you can `commit` it to an "encapsule" container image.
@@ -175,7 +199,7 @@ description: |
   `$ encapsule --version`
 
   ```
-  0.6
+  0.6.1
   ```
 
   `$ encapsule --help`
@@ -207,6 +231,13 @@ description: |
   ```
 
   There are 3 main commands: `run`, `create`, and `enter`.
+
+  Without an explicit command, all three start `bash --login`.
+  Login profiles may reset environment variables such as `PATH`.
+
+  `--init` snippets run in Bash as the container user before the command,
+  stopping if a snippet fails. Exported variables are inherited by the command.
+
   `run` and `create` share many options.
 
   ### `run` command
@@ -218,7 +249,7 @@ description: |
   ```
   Usage: encapsule run IMAGE [-v|--volume HOST:CONTAINER[:opts]]
                        [-e|--env KEY[=VALUE]] [--path DIR] [-i|--init CMD]
-                       [--cap NAME] [--pull] [--root | --user USER]
+                       [-c|--cap NAME] [--pull] [--root | --user USER]
                        [(-H|--home DIR[:opts]) [--backup-home]]
                        [(-p|--project DIR[:opts]) [--backup-project]]
                        [-n|--name NAME] [--readonly]
@@ -234,7 +265,7 @@ description: |
     --path DIR               Prepend a directory to PATH inside the container
     -i,--init CMD            A bash snippet run when creating the encapsule
                              container
-    --cap NAME               Enable a capability from the config file
+    -c,--cap NAME            Enable a config capability
     --pull                   Pull newer container image
     --root                   Run as root (shorthand for --user root)
     --user USER              Override container user [default: host/image user
@@ -268,7 +299,7 @@ description: |
   `create` is similar but creates a reusable container for a project and/or temp home.
 
   ### `enter` command
-  `enter` is used to join an existing (typically running) encapsule container.
+  `enter` is used to join an existing encapsule container.
   An optional command can be given, as with `run`:
 
   ```bash
@@ -290,7 +321,7 @@ description: |
   Lists the encapsule images and containers:
 
   ```
-  $ ncpsl list
+  $ encapsule list
   localhost/encapsule-harness:latest  6.15 GB  12 days ago
 
   encapsule-harness-encapsule  Up 31 hours
@@ -386,10 +417,32 @@ description: |
   - `path` : list of directories to prepend to `$PATH`
   - `init` : a bash snippet to run on encapsule container creation
   - `security_opts` : list of `--security-opt` values passed to podman
+  - `podman_opts` : list of arguments passed directly to `podman run`
+
+  For example:
+
+  ```toml
+  [capabilities.host-network]
+  podman_opts = ["--network=host"]
+  ```
+  (equivalent to `--network-host`).
+
+  Each entry is one argument (use `["--ipc=host"]` or `["--ipc", "host"]`,
+  not `["--ipc host"]`). Arguments are passed literally without shell or
+  environment-variable expansion. Options from enabled capabilities are
+  concatenated in `--cap` order, followed by explicit `--podman-opt` arguments.
+  Podman handles repeated or conflicting options.
 
   `~` and envvars are expanded in volume and path specs.
   If the host and container paths are the same, you can use the shorthand
   `PATH[:opts]` instead of `PATH:PATH[:opts]`.
+
+  Automatic SELinux relabeling is skipped for system paths and when
+  `label=disable` is selected. Explicit `:z` or `:Z` options are preserved;
+  avoid requesting these for system directories. Empty mount sources,
+  including those produced by an unset environment variable, are rejected.
+
+  (Note _capabilities_ here does not refer to Linux `capabilities(7)`.)
 
   The default defined capabilities live in the bundled `data/config.toml` file.
   These capabilities can be overridden by XDG system config files
@@ -408,9 +461,28 @@ description: |
   they need to be explicitly enabled on the commandline.
   The definitions just make them available to use.
 
+  ## Completions
+
+  Capability names complete after `--cap` or `-c` for `run` and `create`,
+  using the current merged configuration.
+
+  The `IMAGE` argument completes locally stored Podman image names and tags.
+  Registry and repository path prefixes are removed, keeping the image name and tag
+  (for example, `quay.io/team/app:v1` completes as `app:v1`).
+  A leading `encapsule-` is also removed, matching implicit image lookup and container
+  naming (for example, `localhost/encapsule-dev:v1` completes as `dev:v1`).
+  If Podman is unavailable or fails, no image suggestions are offered.
+
+  You can enable shell completion with:
+  ```sh
+  # Bash (add to ~/.bashrc)
+  eval "$(encapsule --bash-completion-script encapsule)"
+  ```
+  The Fedora package comes with shell completion files.
+
   ## How it works
 
-  0. Optionally commits the named toolbox container to an encapsule image (using `podman commit`).
+  0. Optionally commit the named toolbox container to an encapsule image (using `podman commit`).
   1. Runs `podman run` with `--userns=keep-id` so you are your own user, not root
   2. Drops from root with `runuser` if present, otherwise `sudo -u`. Explicit
      `--user root`/`--root` runs directly as root (`enter` uses
@@ -433,7 +505,7 @@ description: |
 
   Install `cabal-install` and `ghc`.
 
-  ```bash
+  ```
   cabal install
   ```
 
@@ -481,6 +553,8 @@ description: |
 
   ## Related projects
 
+  I recommend using [workcell](https://github.com/juhp/workcell) now for sandboxing.
+
   I already mentioned [toolbox-constrained](https://github.com/swick/toolbox-constrained) from which the initial code was derived.
 
   There is also similarly [schupfn](https://github.com/whot/schupfn/) which uses QEMU to run a toolbox container image in a VM with a direct private ssh connection.
@@ -503,9 +577,9 @@ description: |
   `encapsule` is at <https://github.com/juhp/encapsule> and distributed
   under the Apache-2.0 license.
 description-type: markdown
-hash: 594c929c09c4422bb1043746e316d63a73ec03e2d401502f2639da2fd894dbe9
+hash: 0afcc9ad41551b2d76c4c61f641c491f670c44ab5bbe419d4276b9dfb455baef
 homepage: https://github.com/juhp/encapsule
-latest: '0.6'
+latest: 0.6.1
 license-name: Apache-2.0
 maintainer: Jens Petersen <juhpetersen@gmail.com>
 synopsis: Run isolated toolbox containers with podman
@@ -513,6 +587,7 @@ test-bench-deps:
   base: <5
   containers: '>=0'
   directory: '>=0'
+  extra: '>=0'
   filepath: '>=0'
   hspec: '>=0'
   process: '>=0'
