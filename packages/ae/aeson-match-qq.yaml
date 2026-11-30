@@ -20,6 +20,7 @@ all-versions:
 - 1.7.0
 - 1.8.0
 - 1.9.0
+- 2.0.0
 author: ''
 basic-deps:
   aeson: '>=0'
@@ -30,7 +31,7 @@ basic-deps:
   case-insensitive: '>=0'
   containers: '>=0'
   either: '>=0'
-  haskell-src-meta: '>=0'
+  ghc-hs-meta: '>=0'
   pretty: '>=0'
   scientific: '>=0'
   template-haskell: '>=0'
@@ -38,6 +39,15 @@ basic-deps:
   unordered-containers: '>=0'
   vector: '>=0'
 changelog: |
+  2.0.0
+  =====
+
+    * Replaced dependency `haskell-src-meta` with `ghc-hs-meta` (https://github.com/supki/aeson-match-qq/pull/45)
+    * Added string interpolation syntax (https://github.com/supki/aeson-match-qq/pull/48)
+    * Changed how captures are returned. `match` now returns `Captures names` instead of a `HashMap`, where `names` is a sorted type-level list containing the names of the named holes in a matcher.
+    * Provided `extractValue` and `extractDecoded` for capture lookup.
+    * Required named holes to be unique throughout a matcher.
+
   1.9.0
   ====
 
@@ -143,40 +153,98 @@ changelog: |
 
     * Initial release.
 changelog-type: markdown
-description: "aeson-match-qq\n==============\n\n[![Build status](https://circleci.com/gh/supki/aeson-match-qq.svg?style=svg)](https://circleci.com/gh/supki/aeson-match-qq)\n\nDeclarative
-  JSON matchers.\n\nMotivation\n----------\n\nWhen testing an HTTP service that spouts
-  JSON documents, it's often inconvenient to write out the whole response as\nthe
-  expected value.  Sometimes, you only care about a couple specific properties, or
-  simply want to ensure that the\nresponse has certain structure.  This package provides
-  a quasiquoter to define declarative matchers using a variation\nof the familiar
-  syntax.\n\nFeatures\n--------\n\n### Basic JSON construction\n\nSince this package
-  is heavily inspired by [aeson-qq][0], the parser tries to follow its behavior and
-  has support for\noptional quotes for simple keys and the `#{exp}` syntax for Haskell
-  expression interpolation. It currently does not support\nvariable keys though and
-  there are no plans to add them.\n\n### Spread-like syntax for arrays and objects\n\nThis
-  syntax allows you to match only the part of the structure you care about:\n\n`[match|
-  [1, 2, 3, ...] |]` matches arrays starting with `[1, 2, 3]`  \n`[match| {foo: 1,
-  bar: 2, ...} |]` matches objects that are supersets of `{foo: 1, bar: 2}`\n\n###
-  Holes\n\nHoles are placeholders that match anything:\n\n`[match| _ |]` matches any
-  JSON document  \n`[match| {foo: _} |]` matches any object that has the `foo` property.\n\nIf
-  a hole is named, its value will be returned from `match`\n\n`[match| {foo: {bar:
-  _n} |]` will return `{n: 4}` if matched with `{foo: {bar: 4}}`\n\n### Case-insensitive
-  strings\n\nA small addition to the JSON syntax that allows string matches that ignore
-  case:\n\n`[match| (ci) \"foo\" |]` matches any of `\"Foo\"`, `\"fOO\"`, or `\"FOO\"`.\n\n###
-  Unordered arrays\n\nA small addition to the JSON syntax that allows array matches
-  that ignore the order\nof the elements, for example:\n\n`[match| (unordered) [1,2,3]
-  |]` matches `[3, 1, 2]`.\n\n  [0]: https://hackage.haskell.org/package/aeson-qq\n"
+description: |
+  aeson-match-qq
+  ==============
+
+  Declarative JSON matchers.
+
+  Motivation
+  ----------
+
+  When testing an HTTP service that spouts JSON documents, it's often inconvenient to write out the whole response as the expected value.  Sometimes, you only care about a couple specific properties, or simply want to ensure that the response has certain structure.  This package provides a quasiquoter to define declarative matchers using a variation of the familiar syntax.
+
+  Features
+  --------
+
+  ### Basic JSON construction
+
+  Since this package is heavily inspired by [aeson-qq][0], the parser tries to follow its behavior and has support for optional quotes for simple keys and the `#{exp}` syntax for Haskell expression interpolation. It currently does not support variable keys though and there are no plans to add them.
+
+  ### Spread-like syntax for arrays and objects
+
+  This syntax allows you to match only the part of the structure you care about:
+
+  `[qq| [1, 2, 3, ...] |]` matches arrays starting with `[1, 2, 3]`.
+
+  `[qq| {foo: 1, bar: 2, ...} |]` matches objects that are supersets of `{foo: 1, bar: 2}`
+
+  ### Holes
+
+  Holes are placeholders that match anything:
+
+  `[qq| _ |]` matches any JSON document.
+
+  `[qq| {foo: _} |]` matches any object that has the `foo` property.
+
+  A matcher returns JSON values, referenced by named holes as `Captures names`, indexed by their names at the type level. Enable `-XTypeApplications` to look up captures by name with `extractValue` or `extractDecoded`:
+
+  ```haskell
+  {-# LANGUAGE DataKinds #-}
+  {-# LANGUAGE QuasiQuotes #-}
+  {-# LANGUAGE TypeApplications #-}
+
+  import Aeson.Match.QQ
+  import qualified Data.Aeson as Aeson
+  import Data.List.NonEmpty (NonEmpty)
+
+  matcher :: Matcher '["age", "name"]
+  matcher =
+    [qq|
+      { name: _name : string
+      , age: _age : number
+      }
+    |]
+
+  -- lookup up the raw Aeson.Value
+  extractName :: Aeson.Value -> Either (NonEmpty Error) Aeson.Value
+  extractName document = extractValue @"name" <$> match matcher document
+
+  -- lookup any type that implements `Aeson.FromJSON`
+  extractAge :: Captures '["age", "name"] -> Either String Int
+  extractAge = extractDecoded @"age"
+  ```
+
+  In `Captures names`, the names appear in ascending order. Each named hole must be unique throughout a matcher; this is checked at compile time. Anonymous `_` holes may be repeated and are not captured.
+
+  ### Case-insensitive strings
+
+  A small addition to the JSON syntax that allows string matches that ignore case:
+
+  `[qq| (ci) "foo" |]` matches any of `"Foo"`, `"fOO"`, or `"FOO"`.
+
+  ### Unordered arrays
+
+  A small addition to the JSON syntax that allows array matches that ignore the order
+  of the elements, for example:
+
+  `[qq| (unordered) [1,2,3] |]` matches `[3, 1, 2]`.
+
+    [0]: https://hackage.haskell.org/package/aeson-qq
 description-type: markdown
-hash: d759476ffc12d1cd94763c1855a763bc0e796a624f71fc121e1966bc40981de4
+hash: b15b0b01e540b32281d41b6ec54756bbe852fafd8158c5deb1d25efd822ce63e
 homepage: https://github.com/supki/aeson-match-qq#readme
-latest: 1.9.0
+latest: 2.0.0
 license-name: BSD-2-Clause
 maintainer: matvey.aksenov@gmail.com
 synopsis: Declarative JSON matchers.
 test-bench-deps:
   aeson: '>=0'
   aeson-match-qq: '>=0'
-  aeson-qq: '>=0'
+  aeson-value-qq: '>=0'
   base: '>=4.14 && <5'
   hspec: '>=0'
+  hspec-wai: '>=0'
+  template-haskell: '>=0'
+  text: '>=0'
   unordered-containers: '>=0'
