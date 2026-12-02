@@ -13,6 +13,7 @@ all-versions:
 - 0.4.2.1
 - 0.5.0.0
 - 0.5.1.0
+- 0.6.0.0
 author: David Terei <code@davidterei.com>
 basic-deps:
   base: '>=4.16 && <5'
@@ -29,6 +30,75 @@ basic-deps:
   unliftio: '>=0.2.25.0'
   vector: '>=0.12.3.1'
 changelog: |
+  # 0.6.0.0 - December 1st, 2026
+
+  Breaking API changes, most of them from #117, so code written for 0.5 needs
+  changes; see "Upgrading from 0.5" in the README. Two of them don't show up as
+  compile errors: `cas` with `0` never stores, and discovery failures are no
+  longer a `StringException`. Keys go to the same servers as with 0.5.
+
+  ## Breaking changes
+
+  - The timeouts and delays in `Options` are `NominalDiffTime`s in seconds:
+    `optsServerTimeout` is now `optsTimeout`, `optsFailRetryDelay` is
+    `optsRetryDelay` and `optsDeadRetryDelay` is `optsDeadTimeout`, where they
+    were in milliseconds, with the same defaults. ElastiCache's `newClient`
+    takes the refresh interval last, in seconds, where it was the second
+    argument, in microseconds. `soKeepAlive` is a `NominalDiffTime` with every
+    resource-pool version (#126).
+  - `replace`, `append`, `prepend`, `delete`, `increment` and `decrement` take
+    a `Maybe Version`: `Nothing` skips the check, as `0` did, and `Just` sends
+    the version, `0` included. The request encoders change to match (#124).
+  - `increment` and `decrement` take the delta, then a
+    `Maybe (Initial, Expiration)` for creating a missing key, instead of an
+    initial value before the delta and an expiration after it. `Nothing`
+    creates none, as an expiration of `maxBound` did (#124).
+  - `Auth` is positional, `Auth !Username !Password`, so the partial `username`
+    and `password` fields are gone; `show` gives `Auth "user" <redacted>`
+    (#122).
+  - `Database.Memcache.Socket`, `Cluster`, `Server`, `Ketama` and `Auth` are
+    now `Database.Memcache.Internal.Socket`, `Cluster`, `Server`, `Ketama` and
+    `Auth`: still exposed, but not covered by the PVP (#129).
+  - `ClientError`'s `KeyTooLong` is replaced by `InvalidKey`, for a key that is
+    empty or over 250 bytes as given or encoded, and `InvalidArgument`, for an
+    invalid `stats` argument (#119).
+  - ElastiCache's `newClient` throws `DiscoveryError`, a new `MemcacheError`
+    constructor, where discovery threw a `StringException`; running out of
+    time is still `ClientError Timeout` (#120).
+  - `legacyServerForKey`, 0.4's router, is removed, so switching from 0.4 in
+    stages needs 0.5.x first (#125).
+
+  ## Behaviour changes
+
+  - `cas` always sends its version, and memcached never matches `0`, so `cas`
+    with `0` never stores, where it stored unconditionally; use `set` for that.
+    `replace` with `Just 0` doesn't store either, so on a memcached started
+    with `-C`, where every version is `0`, a `cas` or `replace` with the
+    version from `get` never stores (#124).
+  - `getMany`, `setMany` and `keyedBatchOp` return their results in the order
+    given, not grouped by server; `getMany` still returns only the hits
+    (#121).
+  - `defaultServerOptions` has `soNumResources = 4`, where it was 1, so each
+    server's pool holds up to four connections by default (#123).
+  - An expiration over 2147483647 throws
+    `ClientError (InvalidArgument "expiration exceeds 2147483647")` before
+    anything is sent, in every operation that takes one. It used to be sent,
+    and memcached rejected it or read it as a time in the past (#128).
+
+  ## New
+
+  - `Database.Memcache.Client` exports `ketamaServerForKey`, `getServers`,
+    `isAlive`, `serverHost` and `serverPort`, for a custom
+    `optsGetServerForKey`, and `Database.Memcache.Types` exports
+    `validateCredentials`. The new `Database.Memcache.Internal.Lookup` runs
+    host lookups (#129).
+
+  ## Fixes
+
+  - A host lookup runs in a thread of its own, so with the threaded runtime an
+    attempt's timeout ends the wait for a slow lookup, which used to overrun
+    it. A server's attempts share the lookup in flight (#127).
+
   # 0.5.1.0 - November 29th, 2026
 
   Fixes found after 0.5.0.0 (#46), with one new function. Some change
@@ -813,7 +883,7 @@ description: |
         putStrLn (maybe "changed by someone else" (const "updated") updated)
 
     -- Create the counter as 1 if it is missing, otherwise add 1 to it.
-    visits <- M.increment mc "visits" 1 1 0 0
+    visits <- M.increment mc "visits" 1 (Just (1, 0)) Nothing
     print (fst <$> visits)
 
     M.quit mc
@@ -821,18 +891,16 @@ description: |
 
   Keys and values are strict `ByteString`s. Misses are returned as `Nothing`,
   while unexpected failures are thrown as a `MemcacheError` or a network
-  `IOException`. ElastiCache's `newClient` (see
-  [Amazon ElastiCache](#amazon-elasticache)) also throws a `StringException`,
-  from `UnliftIO.Exception`, when discovery fails on the configuration
-  endpoint's reply, such as an error reply or a configuration it can't use.
+  `IOException`.
   Settings the client can't use throw an `ErrorCall` instead: server options
   that resource-pool rejects, such as `soNumResources` smaller than
   `soNumStripes` with resource-pool 0.4 or later, when the client is created,
   and a [Unix socket](#unix-sockets) path too long for the system, when an
   operation connects to it.
-  Operations that take a CAS `Version` skip the check when it is `0`.
-  `increment` and `decrement` create a missing key with the given initial
-  value, unless the expiration is `maxBound`. The
+  Operations that take a `Maybe Version` send it when it is `Just`, and `cas`
+  always sends its `Version`. On a memcached started with `-C`, every version
+  is `0`, so `cas` never stores. `increment` and `decrement` create a missing
+  key only when given an initial value and an expiration. The
   [`Database.Memcache.Client`](https://hackage.haskell.org/package/memcache/docs/Database-Memcache-Client.html)
   documentation covers every operation, along with the timeouts, retries and
   failover configured through `Options`.
@@ -843,10 +911,10 @@ description: |
   server it uses (and authenticates, if credentials are set) every time.
   `M.withClient` closes a client's connections when an action ends, so use it
   around your whole program, a worker or a test, not around single requests.
-  Each server's pool holds one connection by default, so concurrent requests to
-  the same server wait for each other; see
+  Each server's pool holds up to four connections by default, so more concurrent
+  requests than that to the same server wait for a free one; see
   [Architecture Notes](#architecture-notes) to allow more. The wait counts
-  towards each attempt's `optsServerTimeout`. An attempt that runs out of time
+  towards each attempt's `optsTimeout`. An attempt that runs out of time
   while still waiting is retried like any failed attempt, but if it was the last
   attempt, the operation fails with `Timeout` and the server isn't marked dead.
   An attempt that runs out of time afterwards, while opening, authenticating or
@@ -854,8 +922,8 @@ description: |
   first.
 
   A failed operation is retried, except that a request that mustn't be sent
-  twice (`increment`, `decrement`, `append`, `prepend`, `add`, `delete`, and
-  `cas` or `replace` with a version) isn't sent again once it may have reached
+  twice (`increment`, `decrement`, `append`, `prepend`, `add`, `delete`, `cas`,
+  and `replace` with a version) isn't sent again once it may have reached
   the server: the failure is thrown, and the server is marked dead. Other
   operations are retried after any failure, so the server may carry out their
   request twice. Set `optsServerRetries` to 0 for no retries.
@@ -873,7 +941,7 @@ description: |
   failure too, as a refused connection is. Nothing has been sent yet, so the
   operation is retried, even one that mustn't be sent twice. Once every attempt
   has got that reply, it fails with `ServerError` and the server is marked dead,
-  so in a cluster its keys go to other servers until `optsDeadRetryDelay` has
+  so in a cluster its keys go to other servers until `optsDeadTimeout` has
   passed. Other `ERROR` replies, which memcached sends for a command it doesn't
   know, fail at once with `UnknownOp`.
 
@@ -945,14 +1013,14 @@ description: |
   `Database.Memcache.ElastiCacheClient` creates a client from an ElastiCache
   configuration endpoint (the address containing `.cfg`). It discovers the
   cluster's nodes, then refreshes the node list in a background thread on the
-  given interval, in microseconds as for `threadDelay`:
+  given interval, in seconds:
 
   ```haskell
   import qualified Database.Memcache.ElastiCacheClient as EC
 
     endpoint <- either fail pure $
       EC.parseConfigurationEndpoint "memcached://mycluster.abc123.cfg.use1.cache.amazonaws.com:11211"
-    mc <- EC.newClient M.def (60 * 1000000) endpoint
+    mc <- EC.newClient M.def endpoint 60
   ```
 
   `M.quit` stops the thread, so that no refresh replaces the servers once their
@@ -972,6 +1040,65 @@ description: |
   the first of them to read a configuration applies it even at a lower or the
   same version.
 
+  ### Upgrading from 0.5
+
+  Version 0.6 changes the API, so code written for 0.5 needs these changes. Keys
+  go to the same servers as with 0.5.
+
+  - The `Options` durations are `NominalDiffTime`s in seconds, under new names:
+    `optsServerTimeout` is now `optsTimeout`, `optsFailRetryDelay` is
+    `optsRetryDelay` and `optsDeadRetryDelay` is `optsDeadTimeout`, with the
+    same defaults. They were in milliseconds, so
+    `M.def { M.optsServerTimeout = 500 }` becomes
+    `M.def { M.optsTimeout = 0.5 }`.
+  - ElastiCache's `newClient` takes the refresh interval last, in seconds:
+    `EC.newClient M.def (60 * 1000000) endpoint` becomes
+    `EC.newClient M.def endpoint 60`.
+  - `soKeepAlive` is a `NominalDiffTime` with every resource-pool version, where
+    resource-pool 0.4 and later made it a `Double`. It is still in seconds.
+  - `replace`, `append`, `prepend`, `delete`, `increment` and `decrement` take a
+    `Maybe Version`: pass `Nothing` wherever 0.5 code passed a version of `0`,
+    even one that is `0` only at run time (`fromMaybe 0 mv` becomes `mv`), and
+    `Just v` to check `v`.
+  - `increment` and `decrement` take the delta first, and the initial value,
+    which came before it, moves into a `Maybe` pair with the expiration:
+    `M.increment mc "points" 0 5 3600 0` becomes
+    `M.increment mc "points" 5 (Just (0, 3600)) Nothing`. `Nothing` for the pair
+    leaves a missing key missing, as an expiration of `maxBound` did.
+  - `Auth` is positional, without the `username` and `password` fields:
+    `M.Auth { M.username = "user", M.password = "secret" }` becomes
+    `M.Auth "user" "secret"`, and code that read the fields matches
+    `M.Auth user password` instead.
+  - `Database.Memcache.Socket`, `Cluster`, `Server`, `Ketama` and `Auth` are now
+    `Database.Memcache.Internal.Socket`, `Cluster`, `Server`, `Ketama` and
+    `Auth`, which the PVP doesn't cover. `Database.Memcache.Client` now exports
+    what a custom `optsGetServerForKey` needs (`ketamaServerForKey`,
+    `getServers`, `isAlive`, `serverHost` and `serverPort`; write `Client` for
+    `Cluster` in its type), and `Database.Memcache.Types` exports
+    `validateCredentials`.
+  - `KeyTooLong` is gone: an invalid key throws `InvalidKey`, and an invalid
+    `stats` argument `InvalidArgument`.
+  - `legacyServerForKey` is gone, so finish any switch from 0.4's router with
+    0.5.x first (see [Upgrading from 0.4](#upgrading-from-04)).
+
+  Some changes still compile, but behave differently:
+
+  - `cas` with version `0` stored unconditionally in 0.5, but now never stores,
+    as memcached never matches `0`; use `set` for that. `replace` with `Just 0`
+    doesn't store either, so on a memcached started with `-C`, where every
+    version is `0`, a `cas` or `replace` with the version from `get` never
+    stores.
+  - A handler for `StringException` no longer catches ElastiCache discovery
+    failures, which throw `MemcacheError`'s `DiscoveryError`.
+  - `getMany` and `setMany` return their results in the order of the keys
+    given, not grouped by server.
+  - Each server's pool holds up to four connections by default, where it held
+    one.
+  - An expiration over 2147483647 throws `InvalidArgument` before anything is
+    sent.
+
+  The [changelog](CHANGELOG.md) lists every change.
+
   ### Upgrading from 0.4
 
   Version 0.5 requires memcached 1.6.10 or newer and refuses an older server, so
@@ -986,13 +1113,14 @@ description: |
   and write a moved key on different servers. One can then read a stale copy of
   a key that the other has changed or deleted, until the copy expires. To avoid
   that, either switch every instance at once, at a quiet time, optionally
-  flushing the cache afterwards, or switch in stages, deploying each step to
-  every instance before starting the next:
+  flushing the cache afterwards, or switch in stages with 0.5.x, the last
+  version with 0.4's router, deploying each step to every instance before
+  starting the next:
 
-  1. Upgrade with `optsGetServerForKey = legacyServerForKey`, 0.4's router,
-     now deprecated, from `Database.Memcache.Cluster`. Keys stay where they
-     are, as long as the build uses the same `hashable` version and platform
-     as before. With `-Werror`, also pass `-Wno-deprecations`.
+  1. Upgrade to 0.5.x with `optsGetServerForKey = legacyServerForKey`, 0.4's
+     router, deprecated there, from `Database.Memcache.Cluster`. Keys stay
+     where they are, as long as the build uses the same `hashable` version and
+     platform as before. With `-Werror`, also pass `-Wno-deprecations`.
   2. Add a second client for the same servers that uses `ketamaServerForKey`.
      Whenever a key is changed or deleted, also delete it through that client,
      unless both clients send it to the same server.
@@ -1001,9 +1129,10 @@ description: |
   4. Once your longest expiry time has passed since step 3 was on every
      instance, remove the second client. If some keys never expire, flush the
      cache instead of waiting, and then remove the second client.
+  5. Upgrade from 0.5.x.
 
-  The
-  [`Database.Memcache.Cluster`](https://hackage.haskell.org/package/memcache/docs/Database-Memcache-Cluster.html)
+  The 0.5.1.0
+  [`Database.Memcache.Cluster`](https://hackage.haskell.org/package/memcache-0.5.1.0/docs/Database-Memcache-Cluster.html)
   documentation has the details.
 
   `optsServerRetries` changed too. It now counts the retries after an
@@ -1036,24 +1165,25 @@ description: |
   ## Architecture Notes
 
   We're relying on `Data.Pool` for thread safety right now. Each server has its
-  own pool, and grabbing a connection from it (`Server.withSocket`) blocks other
-  requests using that connection until the operation completes. `getMany`,
-  `setMany` and `deleteMany` are the exception: they pipeline Meta Text requests
-  to each server in batches of up to 256, each batch over one pooled connection.
-  Each reply in a batch has its own `optsServerTimeout`, as the single requests
+  own pool, and grabbing a connection from it (`Internal.Server.withSocket`)
+  blocks other requests using that connection until the operation completes.
+  `getMany`, `setMany` and `deleteMany` are the exception: they pipeline Meta
+  Text requests to each server in batches of up to 256, each batch over one
+  pooled connection.
+  Each reply in a batch has its own `optsTimeout`, as the single requests
   the batch stands for would: the first reply's also covers waiting for a
   connection and sending the batch, and each later reply's starts once the reply
   before it has been read. So a server that sends each reply just in time can
   hold a batch of n requests for about n + 1 timeouts per attempt. Meanwhile the
-  batch keeps its connection, so with the default pool of one connection (see
-  below), other requests to that server wait for it, and those that run out of
-  time waiting throw `Timeout` without marking the server down.
+  batch keeps its connection, so once every connection in the pool (see below)
+  is in use, other requests to that server wait for one, and those that run out
+  of time waiting throw `Timeout` without marking the server down.
 
-  By default each server's pool holds a single connection
-  (`soNumResources = 1`), so concurrent operations against the same server wait
-  for each other. Raising `soNumResources` in the `ServerOptions` set through
-  `optsServerOptions` allows concurrent operations without requiring a separate
-  pool implementation.
+  By default each server's pool holds up to four connections
+  (`soNumResources = 4`), so up to four operations against the same server run
+  at once, and others wait for a free connection. Raising `soNumResources` in
+  the `ServerOptions` set through `optsServerOptions` allows more concurrent
+  operations without requiring a separate pool implementation.
 
   Either way, a pool is fine for now.
 
@@ -1138,9 +1268,9 @@ description: |
   - Joel McCracken
   - Steven Leiva
 description-type: markdown
-hash: 2e4e48ee2bdce3cc8d4e76c5f740eb0f859516dbd6d88969c08fbe8cb20398fe
+hash: d65d57313a3b930ca2c90090226950b0c259c1a966cd52a38e9ff24003c7755b
 homepage: https://github.com/dterei/memcache-hs#readme
-latest: 0.5.1.0
+latest: 0.6.0.0
 license-name: BSD-3-Clause
 maintainer: David Terei <code@davidterei.com>
 synopsis: A memcached client library.
@@ -1151,7 +1281,6 @@ test-bench-deps:
   bytestring: '>=0.11.4.0'
   criterion: '>=0'
   directory: '>=0'
-  hashable: '>=0'
   hspec: '>=0'
   memcache: '>=0'
   network: '>=0'
