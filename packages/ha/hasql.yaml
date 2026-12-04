@@ -138,6 +138,7 @@ all-versions:
 - 2.0.0.3
 - 2.0.1.0
 - 2.1.0.0
+- 2.2.0.0
 author: Nikita Volkov <nikita.y.volkov@mail.ru>
 basic-deps:
   aeson: '>=2 && <3'
@@ -152,19 +153,45 @@ basic-deps:
   text-builder: '>=1 && <1.1'
   unordered-containers: '>=0.2 && <0.3'
   vector: '>=0.10 && <0.14'
-changelog: "# v2.1.0.0\n\n## Breaking\n\n- `Hasql.Decoders.rowVector` now decodes
-  into any `Data.Vector.Generic` vector (`Vector`, unboxed, storable, primitive) instead
-  of only the boxed `Data.Vector.Vector`, picked by the type the result is consumed
-  as. Call sites that left the vector type to be inferred with nothing pinning it
-  down (no type signature, no boxed-`Vector`-specific downstream use) will now hit
-  an ambiguous type error and need an explicit annotation. (#336)\n\n- `Hasql.Connection.use`
-  now returns `UseError` instead of a single session-error type. `UseError` has two
-  constructors:\n\n  - `SessionUseError` wraps a `SessionError` - the session ran
-  but reported a recoverable error (a server error, a decode failure). The connection
-  is still live.\n  - `ConnectionUseError` - the connection is gone, for any reason:
-  a dropped socket, a request libpq refused to send outright, an unexpected response,
-  a bug in Hasql. `use` has closed the handle before returning; every subsequent `use`
-  on the same `Connection` reports this error again.\n\n  Code that pattern-matched
+changelog: "# v2.2.0.0\n\n## Breaking\n\n- `ConnectionUseError` now carries a structured
+  `ConnectionError` instead of a plain `Text`:\n\n  - `LocalConnectionError` - the
+  driver observed the connection's death locally: a dropped socket, a bare EOF, a
+  request `libpq` refused to send. Carries human-readable details; `toSqlState` reports
+  `Nothing`.\n  - `ServerConnectionError` - the server announced the failure with
+  a genuine error report before the connection died (e.g. a `FATAL` with SQLSTATE
+  `57P01` in response to `pg_terminate_backend`). Carries the full `ServerError`;
+  `toSqlState` delegates to it.\n\n  Both constructors mean the same thing operationally
+  - the connection is gone and the handle is spent - so the split carries no retryability
+  or catchability verdict; it exists so that a SQLSTATE the server actually reported
+  survives into `toSqlState` instead of being flattened into prose.\n\n  Pattern matches,
+  constructions and `Session.onLibpqConnection` callbacks that build the error themselves
+  need updating. Part of the fix for [#341](https://github.com/nikita-volkov/hasql/issues/341).\n\n##
+  Fixes\n\n- A connection lost before or during a receive is now reported as `ConnectionUseError`
+  across every operation shape: statements (unprepared, prepared, cached), pipelines,
+  scripts and the type-info lookup behind named types. It used to surface as a catchable
+  `SessionUseError` whenever the driver returned an error result for the loss, which
+  made connection pools keep handing out the dead connection. When the server announced
+  the termination with a genuine diagnostic (`57P01` from `pg_terminate_backend`),
+  that diagnostic is preserved as `ServerConnectionError` and `toSqlState` returns
+  its code; silent closes and notice-only announcements (AWS Aurora's crash-shutdown
+  `57P02`) are `LocalConnectionError` with `toSqlState = Nothing`. A use that decoded
+  results successfully but ends with the connection gone is still conservatively reported
+  as `ConnectionUseError`, with the results discarded. Fixes [#341](https://github.com/nikita-volkov/hasql/issues/341).\n\n
+  \ Applications using the `pqi-native` adapter need `pqi-native >= 1.0.1.14`, which
+  is the first release that reports connection loss through libpq-shaped results and
+  connection status instead of an internal exception.\n\n# v2.1.0.0\n\n## Breaking\n\n-
+  `Hasql.Decoders.rowVector` now decodes into any `Data.Vector.Generic` vector (`Vector`,
+  unboxed, storable, primitive) instead of only the boxed `Data.Vector.Vector`, picked
+  by the type the result is consumed as. Call sites that left the vector type to be
+  inferred with nothing pinning it down (no type signature, no boxed-`Vector`-specific
+  downstream use) will now hit an ambiguous type error and need an explicit annotation.
+  (#336)\n\n- `Hasql.Connection.use` now returns `UseError` instead of a single session-error
+  type. `UseError` has two constructors:\n\n  - `SessionUseError` wraps a `SessionError`
+  - the session ran but reported a recoverable error (a server error, a decode failure).
+  The connection is still live.\n  - `ConnectionUseError` - the connection is gone,
+  for any reason: a dropped socket, a request libpq refused to send outright, an unexpected
+  response, a bug in Hasql. `use` has closed the handle before returning; every subsequent
+  `use` on the same `Connection` reports this error again.\n\n  Code that pattern-matched
   on the old session-error type now matches on `UseError`. The `SessionUseError` arm
   covers the recoverable errors that `SessionError` already expressed; `ConnectionUseError`
   replaces every constructor that meant the connection was gone.\n\n- `Hasql.Errors.IsError`
@@ -458,10 +485,12 @@ description: |
     -- The session failed, the connection is still live and reusable.
     Left (Errors.SessionUseError err) -> ...
     -- The connection is gone. Hasql has already closed it.
-    Left (Errors.ConnectionUseError reason) -> ...
+    Left (Errors.ConnectionUseError err) -> ...
   ```
 
   A `ConnectionUseError` means the handle is spent. Hasql finished the connection before returning, so every later `use` on it reports the same error and `release` is a no-op. Pools must discard it rather than return it. A `SessionUseError` carries a `SessionError` and leaves the connection untouched.
+
+  The `ConnectionError` payload of a `ConnectionUseError` says where the diagnostic came from. A `ServerConnectionError` carries the full `ServerError` the server announced before dying - a `FATAL` with SQLSTATE `57P01` in response to `pg_terminate_backend`, say - and `toSqlState` reports its code. A `LocalConnectionError` means the driver observed the death itself, with no server diagnostic to report: a dropped socket, a bare EOF, a refused send. Both mean the same thing operationally; the split carries no retryability verdict.
 
   All three types implement `IsError`, which renders a message and details for logging and exposes the server's SQLSTATE through `toSqlState` where one was reported.
 
@@ -542,9 +571,9 @@ description: |
 
   You're welcome to post requests to change the policy or issues if you believe something is not being addressed.
 description-type: markdown
-hash: e0257eba86bfba98e89a86ff4cb25f70712012100b604ee57115dc58d238e991
+hash: 34b8e056c23abab02795864a14bbcd271926c777c7f308d81b12f0003f2dc34a
 homepage: https://github.com/nikita-volkov/hasql
-latest: 2.1.0.0
+latest: 2.2.0.0
 license-name: MIT
 maintainer: Nikita Volkov <nikita.y.volkov@mail.ru>
 synopsis: Fast PostgreSQL driver with a flexible mapping API
@@ -557,9 +586,10 @@ test-bench-deps:
   hasql: '>=0'
   hspec: '>=2.11.12 && <2.12'
   iproute: '>=0'
+  network: '>=3.2 && <3.3'
   pqi: '>=1.0 && <1.2'
   pqi-ffi: '>=1.0 && <1.1'
-  pqi-native: '>=1.0.1.0 && <1.1'
+  pqi-native: '>=1.0.1.14 && <1.1'
   quickcheck-instances: '>=0.3.11 && <0.4'
   random: '>=1.3.1 && <1.4'
   rerebase: '>=1 && <2'
