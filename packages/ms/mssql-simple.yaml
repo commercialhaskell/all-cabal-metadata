@@ -19,6 +19,7 @@ all-versions:
 - 0.6.0.5
 - 0.6.1.0
 - 0.7.0.0
+- 0.7.1.0
 author: Takamasa Mitsuji
 basic-deps:
   base: '>=4.16 && <5'
@@ -37,6 +38,28 @@ basic-deps:
   uuid-types: '>=1.0.5 && <1.1'
 changelog: |
   # Changelog for mssql-simple
+
+  ## 0.7.1.0
+
+  The query API (additions only).
+
+  - Query API: `query` / `query_`, `execute` / `execute_` (rows affected),
+    `fold` / `fold_`, `queryMultiple` / `nextResult` / `foldResult`; named
+    parameters (`"@id" =: x`, `ToParam`) sent with sp_executesql, declarations
+    derived from the types; rows via `FromRow` (tuples, `Only`, records with
+    Generic deriving) and `FromField`; `SqlError` (every error of the request),
+    `ConversionError`; `withTransactionLevel`.
+  - Stored procedures and output parameters: `callProc` / `callProc_`,
+    `executeWithOutputs`, `output`, `Outputs` (`outputValue`, `returnStatus`).
+  - Table-valued parameters: `tvp` with rows of tuples, `Only` or records
+    (`ToRow`, Generic deriving).
+  - The query API works on `connectWith` connections (TDS 7.4) and also on
+    `connect` (TDS 7.1) as long as no TDS 7.2+ type is used (date / time
+    types, `(max)` values longer than 4000 characters / 8000 bytes).
+
+  Note: `Database.MSSQLServer.Query` exports new names (`query`, `execute`,
+  `fold`, `output`, `tvp`, ...). Code that defines the same names and imports
+  the module unqualified may need a qualified or explicit import.
 
   ## 0.7.0.0
 
@@ -110,7 +133,9 @@ changelog: |
 changelog-type: markdown
 description: "# mssql-simple: SQL Server client library implemented in Haskell\n\nThis
   is a Haskell implementation of client library for Microsoft SQL Server.\n\n\n##
-  Usage Example\n\nhttps://github.com/mitsuji/mssql-simple-example/blob/master/app/Main.hs\n\n\n##
+  Usage Example\n\n* Query API (`query` / `execute`, since 0.7.1):\n  https://github.com/mitsuji/mssql-simple-example/blob/master/query/Main.hs\n*
+  Original API (`sql` / `rpc`):\n  https://github.com/mitsuji/mssql-simple-example/blob/master/app/Main.hs\n*
+  Azure SQL Database with a managed identity and a connection pool:\n  https://github.com/mitsuji/mssql-simple-example/blob/master/azure/Main.hs\n\n\n##
   Connecting\n\n`connectWith` is the recommended way to connect (since 0.7). The whole
   session\nis encrypted (TLS 1.2, or TLS 1.3 with TDS 8.0 strict mode), the server\ncertificate
   is validated and TDS 7.4 is used.\n\n```haskell\n{-# LANGUAGE OverloadedStrings
@@ -121,23 +146,53 @@ description: "# mssql-simple: SQL Server client library implemented in Haskell\n
   \"sa\" \"password\"\n                                        -- a development server
   with a self-signed certificate:\n                                        , csTrustServerCertificate
   = True\n                                        }\n  bracket (connectWith settings)
-  close $ \\conn -> do\n    rs <- sql conn \"SELECT 2 + 2\" :: IO [Only Int]\n    print
-  rs\n```\n\n`connect` / `ConnectInfo` still work as before (TDS 7.1, only the login
-  packet\nis encrypted, the certificate is not validated) and are kept for compatibility.\n\n###
-  Azure SQL Database with a managed identity\n\nThe `mssql-simple-entra` package (in
-  this repository) gets Microsoft Entra ID\naccess tokens: managed identity (Azure
-  Container Apps, App Service,\nFunctions, VMs, AKS), workload identity, service principal,
-  Azure CLI.\n\n```haskell\nimport Database.MSSQLServer.Entra\n\nmain = do\n  auth
-  <- entraAuthentication defaultCredential  -- tokens are cached and refreshed\n  let
-  settings = defaultConnectSettings { csHost = \"myserver.database.windows.net\"\n
+  close $ \\conn -> do\n    [Only n] <- query_ conn \"SELECT 2 + 2\" :: IO [Only Int]\n
+  \   print n\n```\n\n`connect` / `ConnectInfo` still work as before (TDS 7.1, only
+  the login packet\nis encrypted, the certificate is not validated) and are kept for
+  compatibility.\n\n### Azure SQL Database with a managed identity\n\nThe `mssql-simple-entra`
+  package (in this repository) gets Microsoft Entra ID\naccess tokens: managed identity
+  (Azure Container Apps, App Service,\nFunctions, VMs, AKS), workload identity, service
+  principal, Azure CLI.\n\n```haskell\nimport Database.MSSQLServer.Entra\n\nmain =
+  do\n  auth <- entraAuthentication defaultCredential  -- tokens are cached and refreshed\n
+  \ let settings = defaultConnectSettings { csHost = \"myserver.database.windows.net\"\n
   \                                       , csDatabase = \"mydb\"\n                                        ,
   csAuthentication = auth\n                                        }\n  ...\n```\n\nOn
   Container Apps, enable a managed identity for the app, create a database\nuser for
   it (`CREATE USER [my-app] FROM EXTERNAL PROVIDER;` plus roles) and set\n`AZURE_CLIENT_ID`
   when the identity is user-assigned. Both the Proxy and the\nRedirect connection
-  policies are supported.\n\n### Sharing connections\n\nA `Connection` can be used
-  from several threads (requests are serialized).\nFor a web application, use a pool,
-  e.g. with\n[resource-pool](https://hackage.haskell.org/package/resource-pool):\n\n```haskell\nimport
+  policies are supported.\n\n## Queries\n\n```haskell\n{-# LANGUAGE OverloadedStrings,
+  DeriveGeneric, DeriveAnyClass #-}\nimport Database.MSSQLServer.Connection\nimport
+  Database.MSSQLServer.Query\n\ndata Customer = Customer { customerId :: Int, customerName
+  :: Text, email :: Maybe Text }\n  deriving (Show, Generic, FromRow)\n\nfindCustomers
+  :: Connection -> Text -> IO [Customer]\nfindCustomers conn prefix =\n  query conn
+  \"SELECT id, name, email FROM customers WHERE name LIKE @p + '%'\" [\"@p\" =: prefix]\n\nrename
+  :: Connection -> Int -> Text -> IO Int64   -- rows affected\nrename conn i name
+  =\n  execute conn \"UPDATE customers SET name = @name WHERE id = @id\" [\"@id\"
+  =: i, \"@name\" =: name]\n```\n\n* Parameters (`\"@name\" =: value`) are sent with
+  `sp_executesql`; their SQL\n  types come from the Haskell types (`Int` is `bigint`,
+  `Text` is\n  `nvarchar(4000)` or `nvarchar(max)`, `Day` is `date`, `UTCTime` is\n
+  \ `datetime2`, `Maybe a` is a nullable `a` ...).\n* Rows convert to tuples, `Only
+  a`, or records with `deriving (Generic, FromRow)`\n  (columns are matched by position).\n*
+  `query_` / `execute_` take no parameters; `fold` processes rows as they\n  arrive;
+  `queryMultiple` reads several result sets of different types.\n* Errors are thrown
+  as `SqlError` (number, severity, message ... of every\n  error), conversion failures
+  as `ConversionError`; INFO messages\n  (`PRINT`) go to `setMessageHandler` / `csOnMessage`.\n*
+  `withTransactionLevel Serializable conn action`.\n\n### Stored procedures, output
+  parameters, table-valued parameters\n\n```haskell\n-- CREATE PROCEDURE dbo.AddCustomer
+  @name nvarchar(50), @id int OUTPUT AS ...\nout <- callProc_ conn \"dbo.AddCustomer\"
+  [\"@name\" =: name, output \"@id\" (0 :: Int32)]\nnewId <- outputValue out \"@id\"
+  :: IO Int32\nprint (returnStatus out)          -- RETURN n\n\n-- result sets of
+  a procedure: callProc conn name params (\\results -> nextResult results)\n\n-- CREATE
+  TYPE dbo.IdList AS TABLE (id int)\ncs <- query conn \"SELECT c.* FROM customers
+  c JOIN @ids i ON c.id = i.id\"\n        [\"@ids\" =: tvp \"dbo.IdList\" (map Only
+  ids)] :: IO [Customer]\n```\n\n* `callProc` calls a procedure by name (an RPC);
+  its result sets are read\n  like those of `queryMultiple`, and the output parameters
+  and the return\n  status come back as `Outputs`. `executeWithOutputs` reads the
+  output\n  parameters of a statement (`SELECT @n = COUNT(*) ...`).\n* `tvp` takes
+  tuples, `Only`, or records with `deriving (Generic, ToRow)`.\n  The type name can
+  be empty when calling a procedure.\n\nThe original `sql` / `rpc` functions are unchanged.\n\n###
+  Sharing connections\n\nA `Connection` can be used from several threads (requests
+  are serialized).\nFor a web application, use a pool, e.g. with\n[resource-pool](https://hackage.haskell.org/package/resource-pool):\n\n```haskell\nimport
   Control.Exception (mask, onException)\nimport Data.Pool\n\nnewConnectionPool ::
   ConnectSettings -> IO (Pool Connection)\nnewConnectionPool settings =\n  newPool
   $ defaultPoolConfig (connectWith settings) close 300 10\n\n-- Drop the connection
@@ -146,26 +201,27 @@ description: "# mssql-simple: SQL Server client library implemented in Haskell\n
   takeResource pool\n  let release = do\n        broken <- isBroken conn\n        if
   broken then destroyResource pool local conn else putResource local conn\n  r <-
   restore (act conn) `onException` release\n  release\n  return r\n```\n\n### Large
-  results\n\n`sql` and `rpc` read the whole response before converting it. `foldSql`
-  and\n`foldRpc` process the rows as they arrive, with at most a few packets in\nmemory:\n\n```haskell\nn
-  <- foldSql conn \"SELECT id, name FROM customers\" 0 $ \\acc (i, name) -> do\n  T.hPutStrLn
-  h (T.pack (show (i :: Int)) <> \",\" <> name)\n  return (acc + 1 :: Int)\n```\n\nThrowing
-  from the folding function stops the query (it is cancelled, see\nbelow).\n\n###
-  Timeouts and cancellation\n\nA request that is interrupted, by the command timeout
-  (`csCommandTimeout`,\nwhich throws `ResponseTimeout`) or by an asynchronous exception\n(`System.Timeout.timeout`,
-  `killThread`, `Control.Concurrent.Async.cancel`,\nthe request timeout of a web server
-  ...), is cancelled on the server with an\nATTENTION, and the connection stays usable:
-  the rest of the response is\ndiscarded in the background and the next request on
-  the connection waits for\nthat. Only when the server does not acknowledge the cancellation
-  within 10\nseconds (or on an I/O or protocol error) is the connection closed and
-  marked\nbroken (`isBroken`).\n\n```haskell\nr <- timeout 5000000 $ sql conn \"SELECT
-  ...\"   -- gives up after 5 seconds\n```\n\nA cancelled statement is not rolled
-  back automatically: inside an explicit\ntransaction, roll back (`withTransaction`
-  does) or use `SET XACT_ABORT ON`.\n\n`connectWith` retries transient errors (Azure
-  SQL failover and throttling,\nnetwork errors) `csConnectRetryCount` times; `isTransientError`
-  can be used to\nretry your own operations.\n\n### Supported servers\n\nSQL Server
-  2008 or later (TDS 7.3 / 7.4), Azure SQL Database, Azure SQL\nManaged Instance.
-  Tested with SQL Server 2017, 2019, 2022.\n\nGHC 9.2 - 9.12.\n\n### Tests\n\n```\ncabal
+  results\n\n`query`, `sql` and `rpc` read the whole result before returning it. `fold`\n(and
+  `foldSql` / `foldRpc` for the original API) process the rows as they\narrive, with
+  at most a few packets in memory:\n\n```haskell\nn <- fold conn \"SELECT id, name
+  FROM customers WHERE active = @a\" [\"@a\" =: True] 0 $\n  \\acc (i, name) -> do\n
+  \   T.hPutStrLn h (T.pack (show (i :: Int)) <> \",\" <> name)\n    return (acc +
+  1 :: Int)\n```\n\nThrowing from the folding function stops the query (it is cancelled,
+  see\nbelow).\n\n### Timeouts and cancellation\n\nA request that is interrupted,
+  by the command timeout (`csCommandTimeout`,\nwhich throws `ResponseTimeout`) or
+  by an asynchronous exception\n(`System.Timeout.timeout`, `killThread`, `Control.Concurrent.Async.cancel`,\nthe
+  request timeout of a web server ...), is cancelled on the server with an\nATTENTION,
+  and the connection stays usable: the rest of the response is\ndiscarded in the background
+  and the next request on the connection waits for\nthat. Only when the server does
+  not acknowledge the cancellation within 10\nseconds (or on an I/O or protocol error)
+  is the connection closed and marked\nbroken (`isBroken`).\n\n```haskell\nr <- timeout
+  5000000 $ query_ conn \"SELECT ...\"   -- gives up after 5 seconds\n```\n\nA cancelled
+  statement is not rolled back automatically: inside an explicit\ntransaction, roll
+  back (`withTransaction` does) or use `SET XACT_ABORT ON`.\n\n`connectWith` retries
+  transient errors (Azure SQL failover and throttling,\nnetwork errors) `csConnectRetryCount`
+  times; `isTransientError` can be used to\nretry your own operations.\n\n### Supported
+  servers\n\nSQL Server 2008 or later (TDS 7.3 / 7.4), Azure SQL Database, Azure SQL\nManaged
+  Instance. Tested with SQL Server 2017, 2019, 2022.\n\nGHC 9.2 - 9.12.\n\n### Tests\n\n```\ncabal
   test mssql-simple-test mssql-simple-entra-test\nMSSQL_HOST=localhost MSSQL_PASSWORD=...
   cabal test mssql-simple-integration\n```\n\nThe integration tests need a SQL Server,
   e.g.\n`docker run -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=... -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest`.\n`scripts/mssql-test-cert.sh`
@@ -183,9 +239,9 @@ description: "# mssql-simple: SQL Server client library implemented in Haskell\n
   Mars support\n* SSPI (Windows / Kerberos) authentication\n* Bulk Load\n* Distributed
   Transaction\n"
 description-type: markdown
-hash: 24755080b3c4ca3b03d5eaf3e48e4dee1227f9acd26ea7862e56496631062cdb
+hash: 3c92854ea9f49e74e6eae2af7a087fafb6bdfecc2cc9c50118538bf7816e239b
 homepage: https://github.com/mitsuji/mssql-simple#readme
-latest: 0.7.0.0
+latest: 0.7.1.0
 license-name: BSD-3-Clause
 maintainer: tkms@mitsuji.org
 synopsis: SQL Server client library implemented in Haskell
