@@ -1,0 +1,383 @@
+all-versions:
+- 2026.12.5.0
+author: Marc Jakobi
+basic-deps:
+  base: '>=4.16 && <5'
+  bytestring: '>=0.11 && <0.13'
+  colour: '>=2.3 && <2.4'
+  concierge: '>=0'
+  data-default: '>=0.8 && <0.9'
+  dhall: '>=1.42 && <1.43'
+  directory: '>=1.3 && <1.4'
+  effectful: '>=2.6 && <2.7'
+  effectful-wayland: '>=0.1 && <0.2'
+  filepath: '>=1.5 && <1.6'
+  monad-time-effectful: '>=1.0 && <1.1'
+  optparse-applicative: '>=0.17 && <0.19'
+  rhine: '>=1.5 && <1.6'
+  text: '>=2.0 && <2.2'
+  time: '>=1.9 && <1.15'
+  unix: '>=2.7 && <2.9'
+changelog: |
+  # Changelog
+
+  All notable changes to this project will be documented in this file.
+
+  The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+  and this project adheres to [Calendar Versioning](https://calver.org/).
+
+  ## [2026.12.5.0] - 2026-12-05
+
+  ### Added
+
+  - Initial release.
+changelog-type: markdown
+description: |
+  # concierge
+
+  A screen locker for [Wayland](https://wayland.freedesktop.org/).
+  It uses the [`ext-session-lock-v1`](https://wayland.app/protocols/ext-session-lock-v1) protocol and authenticates with [PAM](https://github.com/linux-pam/linux-pam).
+  Runs as the session user and does not need setuid.
+
+  ## Set up (without Nix)
+
+  This project includes a Nix devShell that provides all the build dependencies.
+  To build without Nix, install the dependencies below.
+
+  ### Build dependencies
+
+  - A Wayland compositor that supports `ext-session-lock-v1`,
+    e.g. [river](https://codeberg.org/river/river).
+  - [GHC](https://www.haskell.org/ghc/) and [`cabal-install`](https://cabal.readthedocs.io/).
+  - [`pkgconf`](https://github.com/pkgconf/pkgconf), which provides the `pkg-config` command.
+  - Development headers for `pam`, `wayland-client`, and `xkbcommon`.
+  - [`wayland-scanner`](https://gitlab.freedesktop.org/wayland/wayland).
+  - [`wayland-protocols`](https://gitlab.freedesktop.org/wayland/wayland-protocols) with `staging/ext-session-lock`.
+  - [River's protocol XML](https://codeberg.org/river/river/src/branch/main/protocol), for `wayland-client`'s layer-shell bindings.
+
+  Check the pkg-config dependencies:
+
+  ```sh
+  pkg-config --exists pam wayland-client xkbcommon wayland-protocols
+  ```
+
+  Check that `wayland-scanner` is in `PATH`:
+
+  ```sh
+  command -v wayland-scanner
+  ```
+
+  ### Build and install
+
+  Clone the [river-rhine repository](https://tangled.org/mrcjkb.tngl.sh/river-rhine):
+
+  ```sh
+  git clone https://tangled.org/mrcjkb.tngl.sh/river-rhine
+  cd river-rhine
+  ```
+
+  The `wayland-client` dependency generates its layer-shell bindings at build time.
+  Clone [river](https://codeberg.org/river/river) and point `RIVER_PROTOCOLS_DIR` at its protocol directory:
+
+  ```sh
+  git clone https://codeberg.org/river/river "$HOME/river"
+  export RIVER_PROTOCOLS_DIR="$HOME/river/protocol"
+  ```
+
+  Point `WAYLAND_PROTOCOLS_DIR` at the wayland-protocols data directory:
+
+  ```sh
+  export WAYLAND_PROTOCOLS_DIR="$(pkg-config --variable=pkgdatadir wayland-protocols)"
+  ```
+
+  Build the locker:
+
+  ```sh
+  cabal update
+  cabal build exe:concierge
+  ```
+
+  Print the binary path:
+
+  ```sh
+  cabal list-bin exe:concierge
+  ```
+
+  As root, install the binary:
+
+  ```sh
+  install -Dm755 <PATH> /usr/local/bin/concierge
+  ```
+
+  ### Configure PAM
+
+  As root, create `/etc/pam.d/concierge`:
+
+  ```sh
+  tee /etc/pam.d/concierge >/dev/null <<'EOF'
+  auth sufficient pam_unix.so nodelay
+  auth required pam_deny.so
+  account required pam_unix.so
+  EOF
+  ```
+
+  `nodelay` disables the fixed failure delay in [`pam_unix`](https://man7.org/linux/man-pages/man8/pam_unix.8.html).
+  Concierge shows the failure colour and applies its own backoff.
+
+  The PAM service name is set by `pamService`.
+  The examples use `concierge`.
+  If you change it, create `/etc/pam.d/<NAME>` instead.
+
+  The file must be owned by root and must not be writable by the user.
+
+  ### Run concierge from a keybinding
+
+  Bind `concierge` in your [river](https://codeberg.org/river/river) session:
+
+  ```sh
+  riverctl map normal Super+Shift L spawn 'concierge'
+  ```
+
+  The spawned process inherits `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` from the compositor.
+
+  This setup does not need [systemd](https://systemd.io/), [polkit](https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html), or an environment file.
+
+  If `/usr/local/bin` is not in the compositor's `PATH`, use `/usr/local/bin/concierge` in the keybinding.
+
+  ### Run concierge as a systemd service
+
+  This setup starts the locker through a per-user [systemd](https://systemd.io/) unit and a [polkit](https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html) rule.
+  It is the setup used by the [NixOS module](../../modules/concierge.nix).
+
+  Use the service if you want:
+
+  - OOM protection.
+    The unit sets `OOMScoreAdjust=-1000`, making the OOM killer less likely to terminate the locker.
+    A locker that the OOM killer terminates can leave the session unlocked.
+  - Journal logging.
+    The service writes its output to the journal.
+
+  #### Write the session environment file
+
+  Write the [Wayland](https://wayland.freedesktop.org/) environment to `/run/user/<UID>/concierge.env` from the script that starts your Wayland session:
+
+  ```sh
+  printf 'WAYLAND_DISPLAY=%s\nXDG_RUNTIME_DIR=%s\n' \
+      "$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR" \
+      > "/run/user/$(id -u)/concierge.env"
+  ```
+
+  The system unit reads the file through a wrapper that runs as the service user.
+
+  #### Install the session wrapper
+
+  As root, create `/usr/local/libexec/concierge-session`:
+
+  ```sh
+  install -d /usr/local/libexec
+  tee /usr/local/libexec/concierge-session >/dev/null <<'EOF'
+  #!/bin/sh
+  set -eu
+  set -a
+  . "/run/user/$(id -u)/concierge.env"
+  set +a
+  exec /usr/local/bin/concierge
+  EOF
+  chmod 755 /usr/local/libexec/concierge-session
+  ```
+
+  The wrapper exports the variables from the environment file and executes the locker.
+
+  The wrapper is needed because [`EnvironmentFile=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) with [`%U`](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) in a system unit resolves to the service manager's UID (`0`), not the user's UID.
+
+  #### Create the systemd unit
+
+  As root, create `/etc/systemd/system/concierge-<USER>.service`:
+
+  ```sh
+  tee /etc/systemd/system/concierge-<USER>.service >/dev/null <<'EOF'
+  [Unit]
+  Description=Concierge screen locker for <USER>
+
+  [Service]
+  Type=simple
+  User=<USER>
+  OOMScoreAdjust=-1000
+  Environment=HOME=/home/<USER>
+  ExecStart=/usr/local/libexec/concierge-session
+  EOF
+  ```
+
+  Replace `<USER>` and the home directory.
+
+  Create one unit per user.
+  Systemd does not expand specifiers in [`User=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html), so `concierge@.service` does not work.
+
+  As root, reload the unit files:
+
+  ```sh
+  systemctl daemon-reload
+  ```
+
+  #### Allow the user to start the unit
+
+  As root, create `/etc/polkit-1/rules.d/50-concierge.rules`:
+
+  ```sh
+  tee /etc/polkit-1/rules.d/50-concierge.rules >/dev/null <<'EOF'
+  polkit.addRule(function(action, subject) {
+      if (action.id == "org.freedesktop.systemd1.manage-units" &&
+          action.lookup("unit") == "concierge-" + subject.user + ".service") {
+          return polkit.Result.YES;
+      }
+  });
+  EOF
+  ```
+
+  The rule lets each user start only their own unit.
+
+  Without [polkit](https://www.freedesktop.org/software/polkit/docs/latest/polkit.8.html), start the unit as root with `systemctl start concierge-<USER>.service`.
+
+  #### Bind the key
+
+  Bind the service start in your [river](https://codeberg.org/river/river) session:
+
+  ```sh
+  riverctl map normal Super+Shift L spawn 'systemctl start concierge-$(id -un).service'
+  ```
+
+  The spawned shell expands `$(id -un)` when you press the key.
+
+  #### Start and verify
+
+  Start the service:
+
+  ```sh
+  systemctl start "concierge-$(id -un).service"
+  ```
+
+  Check the log:
+
+  ```sh
+  journalctl -u "concierge-$(id -un).service"
+  ```
+
+  A wrong password shows the failure colour and waits for the current backoff.
+  A correct password unlocks the session and the unit exits.
+
+  ## Configure concierge
+
+  Print the default configuration:
+
+  ```sh
+  concierge --print-default-config
+  ```
+
+  Use the output as the starting point for `~/.config/concierge/config.dhall`:
+
+  ```dhall
+  { idle = "#1e1e2e" }
+  ```
+
+  The file is merged with the default configuration, so you can omit unchanged fields.
+
+  The merge is shallow.
+  If you override `failureDelay`, provide the complete record:
+
+  ```dhall
+  { failureDelay =
+    { enabled = True, initial = +2000, factor = +3, limit = +60000 }
+  }
+  ```
+
+  A colour is `#RRGGBB` or `#RRGGBBAA`.
+
+  The delay after the nth failure is `min limit (initial * factor^(n-1))`.
+  Setting `enabled` to `False` retries immediately.
+  The delay starts after the failure colour is presented.
+
+  Use `--config FILE` to load a specific file.
+  Use `--no-config` to ignore the configuration file and use the defaults.
+  Use `--print-schema` to print the [Dhall](https://github.com/dhall-lang/dhall-lang) type of the configuration.
+
+  ## Reference
+
+  Run `concierge --help` for the command-line options.
+  Run `concierge --print-schema` for the configuration fields.
+  Run `concierge --print-default-config` for the default configuration.
+
+  ### Files
+
+  | Path | Purpose |
+  | --- | --- |
+  | `~/.config/concierge/config.dhall` | User configuration. |
+  | `/etc/xdg/concierge/config.dhall` | System-wide configuration. |
+  | `/etc/pam.d/concierge` | PAM service. |
+  | `/run/user/<UID>/concierge.env` | Wayland environment for the systemd service. |
+  | `/etc/systemd/system/concierge-<USER>.service` | Per-user service unit. |
+  | `/etc/polkit-1/rules.d/50-concierge.rules` | Polkit rule for starting the unit. |
+  | `/usr/local/bin/concierge` | Locker binary. |
+  | `/usr/local/libexec/concierge-session` | Session wrapper. |
+
+  [`XDG_CONFIG_HOME`](https://specifications.freedesktop.org/basedir-spec/latest/) overrides `~/.config`.
+  [`XDG_CONFIG_DIRS`](https://specifications.freedesktop.org/basedir-spec/latest/) overrides `/etc/xdg`.
+
+  ### PAM service
+
+  The locker calls [`pam_authenticate`](https://man7.org/linux/man-pages/man3/pam_authenticate.3.html) with the configured service name and the effective user name.
+  The service needs `auth` and `account` lines.
+  [`nodelay`](https://man7.org/linux/man-pages/man8/pam_unix.8.html) is required.
+  Concierge owns the failure delay.
+  See [Configure PAM](#configure-pam).
+  The file must be owned by root and must not be writable by the user.
+
+  ### systemd unit
+
+  The unit runs as the user and executes the wrapper.
+  [`User=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) must be a literal user name.
+  Systemd does not expand specifiers in `User=`, so create one unit per user.
+  [`EnvironmentFile=`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) with [`%U`](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html) in a system unit resolves to `0`, hence the wrapper.
+  See [Create the systemd unit](#create-the-systemd-unit).
+
+  ### Polkit rule
+
+  The rule allows the `org.freedesktop.systemd1.manage-units` action only for the user's own unit.
+  See [Allow the user to start the unit](#allow-the-user-to-start-the-unit).
+  Without polkit, start the unit as root with `systemctl start concierge-<USER>.service`.
+
+  ### Environment
+
+  [`WAYLAND_DISPLAY`](https://wayland.freedesktop.org/) and [`XDG_RUNTIME_DIR`](https://specifications.freedesktop.org/basedir-spec/latest/) are required.
+  The direct keybinding inherits them from the compositor.
+  The systemd service reads them from `/run/user/<UID>/concierge.env`.
+
+  [`XDG_CONFIG_HOME`](https://specifications.freedesktop.org/basedir-spec/latest/) and [`XDG_CONFIG_DIRS`](https://specifications.freedesktop.org/basedir-spec/latest/) control the configuration search path.
+
+  `HOME` is used for the default configuration directory.
+  The systemd unit sets it.
+description-type: markdown
+hash: ac053aa1cd64f7ba69115998ba0496d10c704f35d64943e9fecc11b9956f2092
+homepage: https://river-rhine.mrcjkb.dev
+latest: 2026.12.5.0
+license-name: EUPL-1.2
+maintainer: Marc Jakobi <marc@jakobi.dev>
+synopsis: A screen locker for Wayland
+test-bench-deps:
+  QuickCheck: '>=2.14 && <2.17'
+  automaton: '>=1.5 && <1.6'
+  base: '>=4.16 && <5'
+  bytestring: '>=0.11 && <0.13'
+  colour: '>=2.3 && <2.4'
+  concierge: '>=0'
+  data-default: '>=0.8 && <0.9'
+  dhall: '>=1.42 && <1.43'
+  effectful: '>=2.6 && <2.7'
+  effectful-wayland: '>=0.1 && <0.2'
+  rhine: '>=1.5 && <1.6'
+  stm: '>=2.5 && <2.6'
+  tasty: '>=1.5 && <1.6'
+  tasty-hunit: '>=0.10 && <0.11'
+  tasty-quickcheck: '>=0.11 && <0.12'
+  text: '>=2.0 && <2.2'
+  time: '>=1.9 && <1.15'
+  transformers: '>=0.6 && <0.7'
