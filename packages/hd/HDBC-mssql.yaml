@@ -1,0 +1,170 @@
+all-versions:
+- 0.1.0.0
+author: Takamasa Mitsuji
+basic-deps:
+  HDBC: '>=2.4 && <2.5'
+  base: '>=4.16 && <5'
+  bytestring: '>=0.10 && <0.13'
+  containers: '>=0.6 && <0.9'
+  ms-tds: '>=0.5 && <0.6'
+  mssql-simple: '>=0.7.2 && <0.8'
+  stm: '>=2.5 && <2.6'
+  text: '>=1.2 && <2.2'
+  time: '>=1.9 && <1.15'
+  transformers: '>=0.5 && <0.7'
+  uuid-types: '>=1.0 && <1.1'
+changelog: |
+  # Changelog for HDBC-mssql
+
+  ## 0.1.0.0
+
+  First release: a Microsoft SQL Server driver for HDBC, built on
+  mssql-simple (>= 0.7.2) and ms-tds, without ODBC.
+
+  - Connection: `connectMSSQL` with the settings of mssql-simple (TLS with
+    certificate validation, TDS 8.0 strict encryption, Microsoft Entra ID
+    tokens, command timeout), or `connectMSSQLString` with a connection
+    string of ADO.NET / ODBC (`parseConnectionString`).
+  - Transactions as HDBC requires: `SET IMPLICIT_TRANSACTIONS ON`, `commit`,
+    `rollback`; disconnecting rolls back what is not committed.
+  - Statements with `?` placeholders, sent with `sp_executesql` (a SQL batch
+    without parameters); `execute`, `executeMany`, `run`, `runRaw`.
+  - Results: the rows of the first result set are streamed as they are
+    fetched (bounded memory); another statement on the connection meanwhile
+    reads the rest into memory first; `finish` discards it (the rest of a
+    batch still runs). `describeResult` / `getColumnNames`.
+  - Values: every TDS type to `SqlValue`; `varchar` / `char` / `text` are
+    decoded from the code page of their collation (SQL collations by sort
+    order, Windows collations by locale, the `_UTF8` collations as UTF-8).
+  - Errors are `SqlError`s: the error number of SQL Server in
+    `seNativeError`, -1 for the errors of the driver, -2 for the command
+    timeout (`seState` HYT00), which cancels the request.
+  - Metadata: `getTables` (the schema name outside the default schema),
+    `describeTable` (the name resolved by the server, also `#temp`).
+  - `rawConnection` / `withRawConnection`: the mssql-simple connection, for
+    its API (stored procedures with output parameters, table-valued
+    parameters) in the same session.
+  - Tests: unit tests; integration tests with a SQL Server (values and their
+    limits, every collation of the server, streaming with threads, timeouts
+    and cancellation); the HDBC tests of HDBC-postgresql; relational-query-HDBC
+    with this driver (flag `hrr`).
+changelog-type: markdown
+description: |
+  # HDBC-mssql
+
+  Microsoft SQL Server driver for [HDBC](https://hackage.haskell.org/package/HDBC),
+  written in Haskell: no ODBC driver or C library is needed.
+
+  It is built on [mssql-simple](https://github.com/mitsuji/mssql-simple) and
+  [ms-tds](https://github.com/mitsuji/ms-tds), so it supports what they support:
+  SQL Server 2008 - 2022 and Azure SQL Database (TDS 7.4), TLS with certificate
+  validation, TDS 8.0 strict encryption and Microsoft Entra ID tokens.
+
+  ```haskell
+  import Database.HDBC
+  import Database.HDBC.MSSQL
+
+  main :: IO ()
+  main = do
+    conn <- connectMSSQL defaultConnectSettings
+              { csHost = "localhost"
+              , csDatabase = "mydb"
+              , csAuthentication = SqlPassword "sa" "password"
+              }
+    _ <- run conn "INSERT INTO customers (name) VALUES (?)" [toSql "Alice"]
+    commit conn
+    rows <- quickQuery' conn "SELECT id, name FROM customers WHERE id > ?" [toSql (0 :: Int)]
+    print rows
+    disconnect conn
+  ```
+
+  Notes:
+
+  - The connection is not in autocommit mode (`SET IMPLICIT_TRANSACTIONS ON`):
+    call `commit`. Disconnecting rolls back what is not committed.
+  - Statements with parameters run in `sp_executesql` (`?` becomes `@P1`,
+    `@P2`, ...); a temporary table created there is dropped at its end, so
+    create temporary tables without parameters.
+  - Only the first result set of a statement is returned. Its rows are
+    streamed (read as they are fetched, in bounded memory); the errors of the
+    statement are thrown after the last row, or by `finish`. When another
+    statement runs on the connection meanwhile, the rest of the rows is read
+    into memory first.
+  - `varchar` / `char` / `text` columns are decoded from the code page of
+    their collation (CP932 for `Japanese_CI_AS`, UTF-8 for the `_UTF8`
+    collations, ...) into `SqlString`; they are `SqlByteString` when the code
+    page is not available on the system (GHC uses iconv on POSIX systems).
+  - `SqlNull` is a NULL `nvarchar`: the server converts it to any column type
+    except `binary` / `varbinary`; write `CONVERT(varbinary(max), ?)` there.
+  - SQL Server has no SQLSTATE: `seState` is empty, `seNativeError` is the
+    error number. The command timeout (`csCommandTimeout`) cancels the
+    request and is a `SqlError` with `seNativeError` -2 (`seState` `HYT00`);
+    the connection stays usable.
+  - `getTables` lists the user tables: the name alone in the default schema,
+    `schema.name` in the others; `describeTable` takes such a name (or
+    `#temp`), resolved by the server rather than put in a statement.
+  - `rawConnection` / `withRawConnection` give the mssql-simple connection,
+    to use its API (stored procedures with output parameters, table-valued
+    parameters) in the same session; `withRawConnection` first reads the rows
+    still being streamed.
+  - `connectMSSQLString` takes a connection string of ADO.NET or ODBC
+    (`Server=tcp:host,1433;Database=mydb;User Id=sa;Password=...;Encrypt=True`).
+    Integrated security, named instances and MARS are not supported.
+
+  ## Build and test
+
+  ```
+  cabal build
+  cabal test HDBC-mssql-test
+  ```
+
+  The integration tests need a SQL Server, e.g. in docker:
+
+  ```
+  docker run -d --name mssql -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=Passw0rd!x' -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest
+  MSSQL_HOST=localhost MSSQL_PASSWORD='Passw0rd!x' cabal test HDBC-mssql-integration
+  ```
+
+  The same server runs the tests ported from HDBC-postgresql
+  ([test-common/](test-common/README.md)) and, with the flag `hrr`, the tests
+  with relational-query-HDBC (HRR: its SQL Server schema driver and generated
+  queries):
+
+  ```
+  MSSQL_HOST=localhost MSSQL_PASSWORD='Passw0rd!x' cabal test HDBC-mssql-common
+  MSSQL_HOST=localhost MSSQL_PASSWORD='Passw0rd!x' cabal test -f hrr HDBC-mssql-hrr
+  ```
+
+  Set `MSSQL_CA_FILE` to validate the server certificate
+  (`scripts/mssql-test-cert.sh` installs one from a throw-away CA); otherwise the
+  certificate is trusted. To build against local checkouts of mssql-simple /
+  ms-tds, put them next to this repository (`../mssql-simple`, `../ms-tds`).
+
+  ## License
+
+  BSD-3-Clause
+description-type: markdown
+hash: adf59386b8972979d63fa64b3af2124f46cc4e78fea2e6e8ee1e9f81db1387e1
+homepage: https://github.com/mitsuji/HDBC-mssql#readme
+latest: 0.1.0.0
+license-name: BSD-3-Clause
+maintainer: tkms@mitsuji.org
+synopsis: Microsoft SQL Server driver for HDBC (pure Haskell, no ODBC)
+test-bench-deps:
+  HDBC: '>=0'
+  HDBC-mssql: '>=0'
+  HUnit: '>=1.6 && <1.7'
+  base: '>=0'
+  bytestring: '>=0'
+  containers: '>=0'
+  convertible: '>=0'
+  hspec: '>=2.7 && <2.12'
+  ms-tds: '>=0'
+  mssql-simple: '>=0'
+  old-time: '>=0'
+  relational-query: '>=0.12 && <0.13'
+  relational-query-HDBC: '>=0.7.2 && <0.8'
+  relational-schemas: '>=0.1.8 && <0.2'
+  template-haskell: '>=0'
+  text: '>=0'
+  time: '>=0'
