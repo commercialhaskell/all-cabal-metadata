@@ -1,0 +1,173 @@
+all-versions:
+- 0.1.0.0
+author: Ole Roel
+basic-deps:
+  base: '>=4.20 && <5'
+  bytestring: '>=0.11 && <0.13'
+  containers: '>=0.6 && <0.8'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.4 && <1.6'
+  fixfold: '>=0'
+  process: '>=1.6 && <1.7'
+  template-haskell: '>=2.19 && <2.23'
+  vector: '>=0.13 && <0.14'
+changelog: |
+  # Changelog of fixfold
+
+  ## 0.1.0.0 (2026-12-07)
+
+  First release.
+
+  - ONNX reader for small networks (MLPs, small CNNs), quantized to fixed point (Q8.8 by
+    default). Operators: Gemm, MatMul, Add (as bias), Relu, LeakyRelu (alpha 2^-k), Sigmoid,
+    Tanh, Conv (with padding), MaxPool, Flatten, Reshape, Identity, Dropout; see the README's
+    "Scope and limits".
+  - Two targets from one integer model: a Clash streaming pipeline built from the blocks of
+    fixfold-blocks, and a dependency-free C11 file. Both are bit-exact with the generator's
+    reference model.
+  - Known limitation: measuring a CNN's cycle counts (`generate` without `--cycles`) needs a
+    checkout of the repository; the Hackage packages do not include its Makefile and measurement
+    harness. Installed from Hackage, give the counts with `--cycles L,T[,C]`.
+changelog-type: markdown
+description: |
+  # fixfold
+
+  **Compiles ONNX models to bit-exact fixed-point hardware (Clash → VHDL/Verilog) and C.**
+  The name: **fix**ed-point arithmetic, and **fold**ing (how many multipliers each layer gets).
+
+  A compiler from ONNX neural networks to FPGA hardware and to C. It quantizes a float ONNX model
+  to fixed point and turns the graph into Clash (Haskell) hardware, one folded block per operator,
+  or into a dependency-free C file; both compute the same integers. A research project: the scope
+  is small networks (MLPs, small CNNs), see "Scope and limits". Design: `docs/design.md`;
+  formats: `docs/formats.md`.
+
+  ## What it is for
+
+  **One quantized model, bit-identical as hardware, as C and as a Haskell reference.**
+
+  fixfold reads a float ONNX network, quantizes it to fixed point (Q8.8 by default) and
+  compiles that one integer model to two targets:
+
+  - **Hardware:** a Clash streaming pipeline, one block per operator, each with its own folding
+    factor (how many multipliers it gets), then VHDL/Verilog. Throughput and area are set per
+    layer.
+  - **C for processors:** `net.c` / `net.h` plus a small operator header. C11, no runtime, no
+    `malloc`, callable from C and C++.
+
+  Both targets compute exactly the same integers. So does the generator's own reference model.
+  The C runs on processors without an FPGA, on the ARM core next to the FPGA, or in CI as the
+  golden model of the hardware.
+
+  **Why Clash.** The generated design is an ordinary Haskell function, so it can be simulated,
+  tested and compared with the reference without a separate HLS model. Layer sizes and folding
+  factors are type-level numbers: if two layers do not fit together, the design does not compile.
+  That is a compile error, not a simulation bug.
+
+  **Where it fits.**
+  - Inference with a fixed, small latency and a known cycle count: sensor and signal
+    classification, industrial inspection, anomaly detection on data streams, control loops with
+    a network inside.
+  - Splitting a network between FPGA logic and a CPU, or keeping a software fallback that gives
+    the same answers as the hardware.
+  - Small processors and certified environments, where a dependency-free, static C file is
+    easier to review than an inference runtime.
+  - Teaching and research on dataflow accelerators: the blocks are short, readable Clash.
+
+  **Measured so far** (details in `docs/design.md`):
+  - MNIST CNN on the Agilex 5 of a DE25-Nano (in SiliconBrain, see "Used by"): 12.2 µs per
+    inference (1,223 cycles at 100 MHz), 10,000 of 10,000 test images bit-exact against the C
+    reference. Camera benchmark 98.9 %.
+  - Generated C: nine test networks bit-exact on x86-64 and aarch64 (16-bit and narrower formats),
+    also built with Debian's own gcc on arm64; on an 8-bit AVR at 16 MHz (simulated) the MNIST CNN in
+    Q4.4 takes 0.33 s per inference with 5.5 KB of weights in flash, and streamed row by row
+    (`--stream`) it fits an Arduino Uno's ATmega328P: 0.35 s, about 1.2 KB of its 2 KB of RAM.
+    [`examples/uno_camera`](examples/uno_camera) reads digits on paper with it through an OV7670
+    camera (tested in simulation); [`examples/pi_webcam`](examples/pi_webcam) does the same with the
+    same code through a USB webcam on a Raspberry Pi.
+
+  **Scope and limits.** Supported: Gemm, MatMul, Add (as bias), Relu, LeakyRelu (alpha 2^-k),
+  Sigmoid, Tanh, Conv (with padding), MaxPool, Flatten, Reshape, Identity, Dropout, and a final
+  Softmax/LogSoftmax (dropped, because argmax does not change). The graph must be a chain:
+  no branches or residual connections yet. Quantization is post-training, from a float model;
+  QDQ / QLinear nodes are not read. This is a research project, not a product.
+
+  **Related work.** FINN (AMD) uses the same folded streaming architecture, built on HLS.
+  hls4ml targets HLS from Keras/ONNX. onnx2c, TVM and TFLite Micro generate or run networks on
+  microcontrollers. What fixfold adds is one fixed-point model across both targets, expressed
+  in a hardware language with types.
+
+  ## Used by
+
+  - **SiliconBrain**: the author's FPGA neural-network project on a Terasic DE25-Nano (Agilex 5
+    SoC). Its stream core is a network generated by fixfold behind the Avalon-MM wrapper
+    (`--top nncore`), driven by its HPS software and a camera; the measurements above come from
+    there.
+  - **lentil-sorter** (planned): a small colour CNN that sorts lentils, on a Raspberry Pi through
+    the C target or on the FPGA.
+  - **fpga-ocr** (planned): character recognition, PyTorch -> ONNX -> fixfold -> FPGA.
+
+  ## Commands
+
+  ```sh
+  make test       # simulation tests of the Clash blocks (clash/)
+  make gen-vhdl   # ONNX -> build/gen/Net.hs + ROM files -> VHDL
+  make check-model # importer + quantization of the MNIST MLP and its ONNX variants (no Clash)
+  make ref-check  # every test model's golden file against an independent numpy integer model
+  cabal run fixfold -- golden MODEL.onnx GOLDEN.txt --out FILE   # golden file of the reference model (also CNNs)
+  cabal run fixfold -- c MODEL.onnx --out DIR   # the network in C for processors: DIR/net.c, net.h, fixfold_ops.h (Gen.C)
+  cabal run fixfold -- c MODEL.onnx --stream    # ... fed row by row, a few rows per layer in RAM (microcontrollers)
+  make c-test     # generated C against golden files, native and aarch64 under QEMU (~10 s)
+  make c-install-test # the install steps on a fresh arm64 Debian (trixie, bookworm) in podman (~3 min)
+  make c-avr-test # generated C on an ATmega2560, streamed on an ATmega328P, in simavr (avr-gcc in podman; ~1 min)
+  make uno-camera-test # examples/uno_camera (Arduino Uno + OV7670 camera) on synthetic frames and in simavr
+  make pi-webcam-test # examples/pi_webcam (USB webcam, V4L2) on synthetic frames, native and aarch64
+  make golden     # simulate the generated design against golden vectors (make golden-avalon: over the bus)
+  make measure    # cycle counts of a generated CNN by simulation (generate runs it, and measure-avalon)
+  make colour-test # colour input + Conv padding: test models, independent references, golden + golden-avalon (~3 min)
+  make inspect    # build and print the graph of the MNIST CNN (ONNX=... for another)
+  ```
+
+  Requirements: GHC 9.10 and cabal (Clash 1.10.2 is pinned in `cabal.project`), a C compiler, and
+  [uv](https://docs.astral.sh/uv/) for the Python side of the tests (`pyproject.toml`: torch, onnx,
+  onnxruntime; uv sets up `.venv` on first use). Optional: an aarch64 cross compiler and
+  `qemu-aarch64` (`make c-test`), podman (`make c-install-test`, `make c-avr-test`, `make uno-camera-test`), Quartus
+  (`make check-core`).
+
+  **From Hackage** (`fixfold`, `fixfold-blocks`): the packages hold the generator, the blocks and
+  their tests, not the repository's Makefile, test models and measurement harness. `fixfold
+  generate` measures a CNN's cycle counts by simulation with `make measure` (and `make
+  measure-avalon` for `--top nncore`), which runs in a checkout of this repository only.
+  Installed from Hackage, measure them once in a checkout, or take them from an earlier `generate`
+  of the same network and folds, and give them with `--cycles L,T[,C]` (latency, cycles per
+  vector, the core's CYCLES). MLPs, `golden`, `check` and the C target need no measuring.
+
+  Test models: `tests/models/` holds the trained MNIST CNN and MLP and the MLP's golden file
+  (`tests/models/README.md`); `scripts/test_models.py` makes the rest into `build/models` (random
+  weights: colour input, padding, LeakyReLU, Sigmoid, Tanh; the MLP's operator variants).
+  Defaults: `ONNX` is the CNN with `GEN_ARGS=--simd 9,8,1`, its golden file computed into
+  `build/cnn_golden.txt`; `make check-model` uses the MLP. `ONNX=`, `GEN_ARGS=` and `GOLDEN=`
+  override them.
+
+  `make help` lists all targets. The arithmetic, the network hash, the golden files, the ROM files
+  and the Avalon-MM register map are specified in `docs/formats.md`.
+
+  ## License
+
+  Apache License 2.0 (`LICENSE`) with the fixfold Output Exception (`LICENSE-EXCEPTION`).
+  What fixfold generates is yours: the generated C and Clash files, the copied
+  `fixfold_ops.h`, and the object code, HDL and bitstreams built from them, including the
+  parts of the block library that end up inside, may be used under any terms, without the
+  attribution conditions of the Apache License. fixfold itself and the block library as
+  source stay under Apache-2.0.
+
+  fixfold was written with Claude (Anthropic) as the coding assistant, as the `Co-Authored-By`
+  lines in the history show, under the direction of the author, who set the goals, approved the
+  design decisions and ran the tests on the board.
+description-type: markdown
+hash: 6c557f786db09cd923f98760296d45ee683784d969523ff4b082ea3f815112f9
+homepage: https://github.com/OleRoel/fixfold
+latest: 0.1.0.0
+license-name: Apache-2.0
+maintainer: Ole Roel (https://github.com/OleRoel/fixfold/issues)
+synopsis: Compile ONNX models to bit-exact fixed-point hardware (Clash) and C
+test-bench-deps: {}
