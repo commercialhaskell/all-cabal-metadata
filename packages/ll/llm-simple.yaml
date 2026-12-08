@@ -9,6 +9,7 @@ all-versions:
 - 0.4.1.0
 - 0.4.2.0
 - 0.4.3.0
+- 0.4.4.0
 author: Daniel van den Eijkel
 basic-deps:
   aeson: '>=2.0 && <2.3'
@@ -45,6 +46,71 @@ changelog: |
 
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+  ## [0.4.4.0] - 2026-12-08
+
+  ### Added
+
+  - `LLM.Generate.ModelConfig.streamIdleTimeoutMs` (10 minutes): how long a
+    streamed response may wait for data before the attempt fails.
+
+  ### Fixed
+
+  - Streaming: events reach the parser and the caller's callback as soon as
+    they arrive. Before, nothing was delivered until the first 1 KiB of the
+    body had arrived (req's response preview, which the library does not
+    use), so a small first event (such as the role chunk an OpenAI-compatible
+    reasoning model sends before it thinks) waited for the next ones. The
+    first-event timeout (`mcRequestTimeout`) then measured the time to the
+    first KiB, could fire on a stream that had already started, and the
+    retry resent the paid request.
+  - **Behaviour change:** provider calls no longer follow redirects. Before,
+    a 3xx from the base URL resent the request, with every header and so
+    the API key, to the host the `Location` header named: another host, or
+    plain `http://`, past the https-only check on the base URL. A redirect
+    now fails with `HttpError` for its status (not retried, so the next
+    fallback model is tried). This also applies to applications that use
+    `LLM.Core.ProviderUtils.mkLenientConfig` for their own requests.
+  - **Behaviour change:** a stream that stalls no longer blocks forever. A
+    stream that waits more than `streamIdleTimeoutMs` (10 minutes) for data,
+    at any point from sending the request to the end of the body, now fails
+    the attempt with `NetworkError "no data from the stream for 600 s"`,
+    which is retried (`StreamAttemptReset` first if chunks were emitted) and
+    then falls back. Before, a provider that stopped sending, or a
+    connection that went half-open (NAT timeout, laptop sleep), after the
+    first event blocked the call until the process died or the abort signal
+    fired. Time the stream callback takes between reads does not count. Not
+    configurable in 0.4; `mcRequestTimeout` still bounds the time to the
+    first event.
+  - **Behaviour change:** a non-streaming call (`generateText*`,
+    `generateObject*`) that hits `mcRequestTimeout` is no longer retried on
+    the same model; the next fallback model is tried, and the timeout is
+    logged at `Warn`. A non-streaming answer arrives only once it is fully
+    generated, so a timeout usually means a long answer: the retry sent the
+    same paid request again, up to `mcRetryCount + 1` times, and it most
+    likely timed out the same way. Other retryable errors are still
+    retried, and a stream that times out before its first event still is.
+    `isRetryable TimeoutError` is still `True`, and `withRetry` still
+    retries it.
+  - **Behaviour change:** the bundled `model-catalog.json` allows 120 s per
+    attempt for cloud models (was 10–30 s) and 300 s for the Ollama models
+    (was 3 s and 30 s, less than loading a model can take). A
+    non-streaming answer of up to 4096 or 16000 tokens often took longer
+    than the old values.
+  - **Behaviour change:** Gemini usage counts thinking tokens as output.
+    `usageOutputTokens` was only `candidatesTokenCount` and left out
+    `thoughtsTokenCount`, which Google bills at the output rate, so output
+    tokens and `usageTotalCost` were too low for every Gemini thinking model
+    (in a recorded call, 15 output tokens instead of 74). Output now
+    includes them, as it already did for Claude, OpenAI and DeepSeek. Input
+    now also includes `toolUsePromptTokenCount` (prompts of Google's
+    built-in tools, which the library does not send, so it is normally
+    absent). Input plus output is now Gemini's `totalTokenCount`.
+  - `copy_file` takes the same per-file lock as `writefile`,
+    `replace_in_file` and `multi_replace_in_file` before it writes the
+    destination. Before, a copy onto a file that another agent in the same
+    process was editing could be overwritten by that edit, or overwrite it,
+    depending on timing.
 
   ## [0.4.3.0] - 2026-11-04
 
@@ -871,6 +937,7 @@ changelog: |
     DeepSeek), single-shot generation with fallbacks, agent tool loops, structured
     output, JSON model catalog loading, and workspace-scoped filesystem tools.
 
+  [0.4.4.0]: https://github.com/aische/llm-simple/compare/v0.4.3.0...v0.4.4.0
   [0.4.3.0]: https://github.com/aische/llm-simple/compare/v0.4.2.0...v0.4.3.0
   [0.4.2.0]: https://github.com/aische/llm-simple/compare/v0.4.1.0...v0.4.2.0
   [0.4.1.0]: https://github.com/aische/llm-simple/compare/v0.4.0.1...v0.4.1.0
@@ -959,12 +1026,14 @@ description: |
   | `pricing`         | `pricePerMillionInput` / `pricePerMillionOutput` for usage cost tracking; optional `pricePerMillionCacheRead` / `pricePerMillionCacheWrite` (fall back to input rate) |
   | `maxTokens`       | Max tokens per request                                                   |
   | `temperature`     | Sampling temperature (optional)                                          |
-  | `requestTimeout`  | Timeout in ms per attempt (optional); for streaming, time until the first event; timeouts are retried |
+  | `requestTimeout`  | Timeout in ms per attempt (optional). Non-streaming: the whole call; the answer arrives only once it is generated, so allow for `maxTokens`; a timeout is not retried, the next fallback model is tried. Streaming: time until the first event, retried on timeout (after that, a fixed 10-minute idle limit applies, see below) |
   | `throttleDelay`   | Delay in ms before each request attempt, retries included; added to the retry backoff (optional) |
-  | `retryCount`      | Number of retries on retryable errors (429, 500, 502, 503, 504, 529, network errors including streams that end early, timeouts) |
+  | `retryCount`      | Number of retries on retryable errors (429, 500, 502, 503, 504, 529, network errors including streams that end early, streams with no first event within `requestTimeout`) |
   | `jitterBackoff`   | Base backoff in ms between retries; full jitter, exponential, each delay capped at 30 s. `Retry-After` is not honoured, so raise this for providers that often rate-limit you |
   | `thinking`        | Extended thinking effort level (optional, provider-dependent)            |
   | `capabilities`    | Optional object: `thinking`, `vision`, `promptCaching` (default `false`) |
+
+  A stream that waits more than 10 minutes for data at any point, from sending the request to the end of the body, fails the attempt with a network error, which is retried (`streamIdleTimeoutMs` in `LLM.Generate.ModelConfig`; not configurable in 0.4). Time your stream callback takes does not count. The limit is long because a reasoning model can stay silent for minutes, and a retry after partial output pays for the prompt again; use `rtAbortSignal` (or `grAbortSignal`) to stop sooner.
 
   A provider is only available if its API key is set and not empty or only whitespace (except Ollama, which is always available).
 
@@ -1038,6 +1107,9 @@ description: |
   A provider that sends an API key must use an `https://` base URL, or `http://`
   to a loopback host (`localhost`, `127.0.0.0/8`, `::1`); any other `http://`
   base URL makes the provider unavailable, so the key is never sent unencrypted.
+  Provider calls do not follow redirects, so the key is never sent to another
+  host either: a base URL that answers with a redirect (3xx) fails with an
+  `HttpError` for that status, which is not retried.
   Keyless providers (Ollama, or entries without `apiKeyEnv`) may use any
   `http://` host.
   `loadGateways` and `loadGatewaysWithDotenv` always use built-in provider defaults.
@@ -1177,7 +1249,7 @@ description: |
   - Read tools enforce byte caps: whole-file and edit tools use a 1 MiB limit; `read_file_paginated` accepts source files up to 10 MiB and returns at most 100 KiB per page.
   - Search and listing tools bound their work: `find_files`, `grep` and `directory_tree` look at no more than 20,000 entries per call, `grep` reads no more than 64 MiB of files per call, and each says so when it stops; tool output is capped at 100 KiB.
   - `rtReadonly` omits mutating tools from the model schema and blocks them at execution time if they are invoked anyway.
-  - `writefile` and the replace tools replace the file as a whole (a temporary file renamed over it), so a failed write leaves the old content. The file keeps its mode bits but gets a new inode, so hard links to it keep the old content. Concurrent edits of one file from the same process are serialized; edits from other processes are not.
+  - `writefile` and the replace tools replace the file as a whole (a temporary file renamed over it), so a failed write leaves the old content. The file keeps its mode bits but gets a new inode, so hard links to it keep the old content. Concurrent edits of one file from the same process (these tools and `copy_file` onto it) are serialized; edits from other processes are not. If the process is killed (or loses power) during a write, the temporary file stays behind in the file's directory, as `.<name>12345-0.tmp` (or `.copyFile12345-0.tmp` for `copy_file`); it is a hidden file (`grep` skips it, `find_files` does unless `includeHidden` is set) and is not cleaned up automatically.
 
   ## Module layout
 
@@ -1207,9 +1279,9 @@ description: |
 
   BSD-3-Clause. See [LICENSE](LICENSE).
 description-type: markdown
-hash: b9438ced9ba43ca511f7e720e48878528c5d85a46f3a406bb74fcec7c607ca3a
+hash: 2b65eb805be9c66177f94b61b2dcbfdab4d6073314d5a92017171d448771040b
 homepage: https://github.com/aische/llm-simple#readme
-latest: 0.4.3.0
+latest: 0.4.4.0
 license-name: BSD-3-Clause
 maintainer: 1515314+aische@users.noreply.github.com
 synopsis: Multi-provider LLM library with agent tool loops and filesystem tools
