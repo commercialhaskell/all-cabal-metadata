@@ -1,9 +1,12 @@
 all-versions:
 - 0.2.0.0
 - 0.2.1.0
+- 0.2.2.0
 author: Fred Mitchell
 basic-deps:
+  aeson: '>=2.1 && <2.3'
   base: '>=4.17 && <5'
+  bytestring: '>=0.11 && <0.13'
   deepseq: '>=1.4 && <1.6'
   directory: '>=1.3 && <1.4'
   filepath: '>=1.4 && <1.6'
@@ -11,12 +14,30 @@ basic-deps:
   mitchell-gravity-set: '>=0'
   parallel: '>=3.2 && <3.4'
   process: '>=1.6 && <1.7'
+  text: '>=2.0 && <2.2'
+  time: '>=1.9 && <1.16'
   unix: '>=2.7 && <2.9'
   vector: '>=0.13 && <0.14'
+  yaml: '>=0.11.8 && <0.12'
 changelog: |
   * Changelog for mitchell-gravity-set
 
-  ** Unreleased
+  ** 0.2.2.0 -- 2026-12-08
+
+     + Save and load the whole state as YAML (Save state / Load state in
+       the config window, Ctrl+S / Ctrl+O, or =mgs FILE=): stars, field,
+       settings, both windows' cameras, and the MGS window's zoom
+       regions, zoom box, colours and 2D slice. New library module
+       =MGS.State=; the config window now sends the MGS window
+       =ToRenderer= messages (jobs, and requests to save or take on a
+       view). New dependencies: aeson, bytestring, text and yaml in the
+       library, time in mgs.
+     + The saved state includes the slice window's own zoom, pan and
+       colouring (=slice-window= in the YAML). The slice window keeps them
+       in a small file in the temporary folder for the MGS window to read
+       when saving, and a loaded state sends them back with the slice.
+
+  ** 0.2.1.0 -- 2026-12-07
 
      + Turn and size the zoom box and the 2D slice: Ctrl with the mouse
        turns, Ctrl with the wheel or a middle drag sizes (add Shift for
@@ -55,9 +76,6 @@ changelog: |
        with the camera, click to select a star, logarithmic sliders.
      + Memory and responsiveness work: packed, streamed surfaces and
        slices, a float accumulation buffer, no thunk build-up.
-
-  ** 0.2.1.0 -- 2026-12-07
-     + Added 3rd widow for 2S slices
 
   ** Earlier
 
@@ -255,44 +273,62 @@ description: "#+TITLE: Mitchell Gravity Set\n#+OPTIONS: toc:nil num:nil\n\n* Mit
   closing without Apply\n      goes back to the ramp you had.\n\n    In Volume mode,
   By escape, edits show on the volume as you make\n    them. The ramp is saved to\n
   \   =~/.config/mitchell-gravity-set/escape-ramp.txt= and loaded at\n    start; delete
-  that file to go back to the defaults.\n\n*** Getting good pictures\n    + The defaults
-  (delta T 1.0, 300 iterations, escape radius 200) show\n      the set straight away.
-  At small time steps (0.1 and below) almost\n      nothing released at rest ever
-  escapes, and there is little to see.\n    + Start at a detail of 64 to 128 while
-  exploring, then raise it for\n      a final look.\n    + Volume, By star, is the
-  most striking view; By escape shows the\n      layering of escape times.\n    +
-  Hide the stars and the cube (=S=, =C=) for the set alone on black.\n    + Try negative
-  masses, and moving single stars off their solid.\n\n*** Performance and memory\n
-  \   + The field is computed on the graphics card, which takes seconds\n      where
-  the CPU took about a minute at 256 per side.\n      If the shader won't compile
-  on your driver, the MGS window says so\n      in the terminal and falls back to
-  the CPU.\n    + Detail costs grow with the cube of the grid. At 512 per side\n      (134
-  million cells), expect about 1.6 GB of graphics memory in\n      Volume mode and
-  a couple of GB of RAM while a pass is prepared. On\n      a 4 GB graphics card,
-  384 is comfortable and 512 tight.\n    + Many surfaces at a high detail can mean
-  tens of millions of\n      triangles; fewer surfaces, or Volume mode, cost far less.\n
-  \   + While you drag the camera, the volume draws every few slices and\n      background
-  work pauses, so dragging stays smooth.\n\n** How it works\n   + The compute core
-  is pure Haskell (=src/=), with tests: vectors,\n     Newtonian acceleration, the
-  Euler step, escape times and closest\n     stars, the field grid, Gaussian smoothing,
-  star arrangements, and\n     marching tetrahedra.\n   + The field can also be computed
-  by a fragment shader (=app/GpuField.hs=)\n     that mirrors =escapeAndClosest= in
-  single precision: each pixel of\n     a render texture is one grid cell of a z-slice,
-  computed in bands\n     of rows a few at a time per frame and read back. It agreed
-  with a\n     double-precision reference on 99.8% of cells in testing; the rest\n
-  \    are chaotic points where the precision tips the outcome.\n   + The MGS window
-  runs three threads: a reader taking jobs from the\n     config window's pipe (newest
-  wins), a worker that builds each pass\n     (coarse to fine, killed and restarted
-  when a newer job comes), and\n     the drawing thread, which also runs the GPU work
-  and uploads\n     results a few milliseconds' worth per frame.\n   + Volume mode
-  draws three stacks of textured slices, one across each\n     axis, using the stack
-  most nearly facing the camera. Slices are\n     added up in a half-float buffer
-  (an 8-bit screen would round away\n     the faint glow of fine grids) and put on
-  screen with exposure and\n     tone mapping. Escape-time slices hold data, not colours,
-  and a\n     shader applies the ramp as they are drawn, so palette changes need\n
-  \    no recomputation.\n   + Surfaces are packed per grid layer straight into the
-  GPU's vertex\n     format, and handed over one surface at a time to keep memory
-  down.\n\n   | Module             | What it does                                              |\n
+  that file to go back to the defaults.\n\n*** Saving and loading the state\n    *Save
+  state* (top left of the config window, or =Ctrl+S= there)\n    saves everything
+  to a YAML file: the stars and field, the simulation\n    and render settings, the
+  config window's camera, and, when the MGS\n    window is open, its camera, zoom
+  regions (with their turns), zoom\n    box, brightness, toggles, colour ramp and
+  2D slice, and, when the\n    slice window is open, where you have zoomed and panned
+  to in it and\n    its colouring. *Load state*\n    (=Ctrl+O=) brings it all back,
+  opening the MGS window (and the\n    slice window) if need be, and recomputes the
+  zoomed field.\n\n    The dialogue lists the states in\n    =~/.local/share/mitchell-gravity-set/states/=;
+  click one to fill in\n    its name. A bare name is saved there (=.yaml= is added
+  if it has no\n    extension); a name with a slash is a path, with =~= for your home.\n
+  \   Click the name box to type in it, and again (or Enter) to stop.\n\n    To start
+  from a saved state:\n\n    #+begin_src fish\n    mgs ~/.local/share/mitchell-gravity-set/states/my-favourite.yaml\n
+  \   #+end_src\n\n    The files are meant to be read and edited by hand: vectors
+  are\n    =[x, y, z]=, angles are in radians, colours are red, green and blue\n    from
+  0 to 1, and a zoom region's =axes= are where its x, y and z\n    axes point (they
+  are squared up again when loaded). Anything left\n    out of =mgs-window= takes
+  its default. A note at the bottom of the\n    3D view says whether a save or load
+  worked, and why not if not.\n\n*** Getting good pictures\n    + The defaults (delta
+  T 1.0, 300 iterations, escape radius 200) show\n      the set straight away. At
+  small time steps (0.1 and below) almost\n      nothing released at rest ever escapes,
+  and there is little to see.\n    + Start at a detail of 64 to 128 while exploring,
+  then raise it for\n      a final look.\n    + Volume, By star, is the most striking
+  view; By escape shows the\n      layering of escape times.\n    + Hide the stars
+  and the cube (=S=, =C=) for the set alone on black.\n    + Try negative masses,
+  and moving single stars off their solid.\n\n*** Performance and memory\n    + The
+  field is computed on the graphics card, which takes seconds\n      where the CPU
+  took about a minute at 256 per side.\n      If the shader won't compile on your
+  driver, the MGS window says so\n      in the terminal and falls back to the CPU.\n
+  \   + Detail costs grow with the cube of the grid. At 512 per side\n      (134 million
+  cells), expect about 1.6 GB of graphics memory in\n      Volume mode and a couple
+  of GB of RAM while a pass is prepared. On\n      a 4 GB graphics card, 384 is comfortable
+  and 512 tight.\n    + Many surfaces at a high detail can mean tens of millions of\n
+  \     triangles; fewer surfaces, or Volume mode, cost far less.\n    + While you
+  drag the camera, the volume draws every few slices and\n      background work pauses,
+  so dragging stays smooth.\n\n** How it works\n   + The compute core is pure Haskell
+  (=src/=), with tests: vectors,\n     Newtonian acceleration, the Euler step, escape
+  times and closest\n     stars, the field grid, Gaussian smoothing, star arrangements,
+  and\n     marching tetrahedra.\n   + The field can also be computed by a fragment
+  shader (=app/GpuField.hs=)\n     that mirrors =escapeAndClosest= in single precision:
+  each pixel of\n     a render texture is one grid cell of a z-slice, computed in
+  bands\n     of rows a few at a time per frame and read back. It agreed with a\n
+  \    double-precision reference on 99.8% of cells in testing; the rest\n     are
+  chaotic points where the precision tips the outcome.\n   + The MGS window runs three
+  threads: a reader taking jobs from the\n     config window's pipe (newest wins),
+  a worker that builds each pass\n     (coarse to fine, killed and restarted when
+  a newer job comes), and\n     the drawing thread, which also runs the GPU work and
+  uploads\n     results a few milliseconds' worth per frame.\n   + Volume mode draws
+  three stacks of textured slices, one across each\n     axis, using the stack most
+  nearly facing the camera. Slices are\n     added up in a half-float buffer (an 8-bit
+  screen would round away\n     the faint glow of fine grids) and put on screen with
+  exposure and\n     tone mapping. Escape-time slices hold data, not colours, and
+  a\n     shader applies the ramp as they are drawn, so palette changes need\n     no
+  recomputation.\n   + Surfaces are packed per grid layer straight into the GPU's
+  vertex\n     format, and handed over one surface at a time to keep memory down.\n\n
+  \  | Module             | What it does                                              |\n
   \  |--------------------+-----------------------------------------------------------|\n
   \  | =MGS.Vec=            | 3D vectors, ray-sphere intersection                       |\n
   \  | =MGS.Physics=        | stars, gravity, the Euler step, escape time, closest
@@ -314,15 +350,16 @@ description: "#+TITLE: Mitchell Gravity Set\n#+OPTIONS: toc:nil num:nil\n\n* Mit
   2019 post]]).\n   Colouring the 3D set by closest star, and showing only the edges\n
   \  where those basins meet, follows his rendering.\n"
 description-type: text
-hash: 396993a7c94b112ebe6ee9731d5da4ca15ef0a72cdfec549768f24bbaedd3c9f
+hash: 67679e304d1c81592b91bd6fb6e09a70e51d6b108118f4f0492a5a5879076b91
 homepage: https://github.com/flajann2/mitchell-gravity-set-hs#readme
-latest: 0.2.1.0
+latest: 0.2.2.0
 license-name: MIT
 maintainer: fred.mitchell@atomlogik.de
 synopsis: The Mitchell Gravity Set, a 3D fractal from Newtonian gravity
 test-bench-deps:
   QuickCheck: '>=2.14 && <2.16'
   base: '>=4.17 && <5'
+  bytestring: '>=0.11 && <0.13'
   hspec: '>=2.10 && <2.12'
   mitchell-gravity-set: '>=0'
   vector: '>=0.13 && <0.14'
