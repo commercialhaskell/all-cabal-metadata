@@ -2,11 +2,13 @@ all-versions:
 - 0.1.0.0
 - 0.1.0.1
 - 0.1.0.2
+- 0.2.0.0
 author: philippedev101
 basic-deps:
   base: '>=4.18 && <5'
-  bolty: '>=0.2.0.0 && <0.3'
-  packstream-bolt: '>=0.1 && <0.2'
+  bolty: '>=0.3.0.0 && <0.4'
+  exceptions: '>=0.10 && <0.11'
+  packstream-bolt: '>=0.1.1.0 && <0.2'
   streamly-core: '>=0.2 && <0.3'
   text: '>=2.0 && <2.2'
   unordered-containers: '>=0.2 && <0.3'
@@ -20,6 +22,25 @@ changelog: |
   and this project adheres to the
   [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+  ## 0.2.0.0 - 2026-12-09
+
+  ### Breaking
+  - Require `bolty >= 0.3.0.0 && < 0.4` and `packstream-bolt >= 0.1.1.0 && < 0.2`.
+  - Generalized stream functions from concrete `Stream IO` to polymorphic `MonadIO m => Stream m` (plus `MonadCatch m` for `Stream.bracketIO`-backed pool, routing, and session streams, via boot library `exceptions >= 0.10 && < 0.11`), enabling direct use in `IO`, `BoltM`, `ReaderT`/`RIO`, and `effectful` stacks.
+
+  ### Added
+  - `StreamOptions` (`soFetchSize`) / `defaultStreamOptions` and `ResultStream m` (`rsFields`, `rsChunks`, `rsRecords`).
+  - Bracketed streaming entry points returning `(a, QueryMeta)` with deterministic `DISCARD` cleanup: `withQueryStream`, `withBoltStream`, `withPoolStream`, `withRoutingStream`, and `withSessionStream`.
+  - Composable and tolerant decoders: `decodeStreamEither`, `decodeStream`, `decodeChunkStreamEither`, `decodeChunkStream`, plus `*PAsEither` variants (`queryStreamPAsEither`, `poolStreamPAsEither`, `routingStreamPAsEither`, `sessionReadStreamPAsEither`, `sessionWriteStreamPAsEither`) and `poolChunkStreamP`.
+  - Constant-memory batched streaming writes via `UNWIND`: `writeBatches` and `writeBatchesP`.
+
+  ### Fixed
+  - Drain each Bolt `PULL` batch off the wire before yielding records, enabling Bolt 4+ `qid` interleaved secondary queries inside explicit transactions and clean early termination via Bolt `DISCARD {n = -1}` instead of closing TCP sockets.
+  - Fire `Config.queryLogger` and `Config.notificationHandler` on streaming query completion (including after `DISCARD`).
+  - Forward `AccessMode` (e.g. `ReadAccess`) on auto-commit routing streams (`routingStream*`, `withRoutingStream`).
+  - Fix stream cleanup races, pool poisoning on errors, explicit transaction `Failed` state handling, bare `queryStream*` GC finalizer race, and exception cleanup on `ROLLBACK`.
+  - Added PVP bounds to test suites, moved `readme.md` and `changelog.md` to `extra-doc-files`, and fixed `-Weverything -Werror` warnings in integration tests.
+
   ## 0.1.0.2
 
   - Bump bolty dependency bound to `>= 0.2.0.0 && < 0.3` (was `>= 0.1.1.0 && < 0.2`).
@@ -28,6 +49,10 @@ changelog: |
     to the new `Database.Bolty.AccessMode` module (still re-exported from `Database.Bolty`).
   - Internal: `sessionAcquire` now threads the `AccessMode` value directly into `Begin`
     instead of converting to a `Char` first. No behavioural change. Public API unchanged.
+
+  ## 0.1.0.1
+
+  - Use `conn.fetchSize` instead of `defaultPull` for `PULL` batching and bump `bolty` lower bound to `>= 0.1.1.0`.
 
   ## 0.1.0.0
 
@@ -47,7 +72,13 @@ description: |
 
   bolty's standard `query` functions buffer the entire result set into a `Vector` before returning. For large result sets (millions of rows, graph traversals, data exports), this can use a lot of memory.
 
-  bolty-streamly yields records **one at a time** as they arrive from the server, giving you constant-memory consumption regardless of result set size. Records are pulled from Neo4j in batches via the BOLT protocol's PULL mechanism, but exposed as a single `Stream IO` — you never have to think about batching.
+  bolty-streamly pulls records in bounded batches via the Bolt protocol's `PULL` mechanism and exposes them as a `MonadIO m => Stream m` (row-by-row or chunk-by-chunk), giving you constant-memory consumption regardless of result set size.
+
+  Each Bolt `PULL` batch is drained off the wire before yielding its records, which gives three important properties:
+
+  - **Bolt 4+ `qid` interleaving:** inside an explicit transaction, secondary queries can be run on the same `Connection` (or `BoltM` action) between chunks or between rows while the outer stream stays open.
+  - **Clean early termination (`DISCARD`):** stopping a stream early (e.g. `Stream.take`) sends Bolt `DISCARD {n = -1}` instead of closing the TCP socket, so pooled connections remain healthy and reusable.
+  - **Full observability:** streaming queries fire `Config.queryLogger` and `Config.notificationHandler` on completion (including after `DISCARD`).
 
   ## Quick start
 
@@ -57,6 +88,7 @@ description: |
   import qualified Streamly.Data.Stream    as Stream
   import qualified Streamly.Data.Fold      as Fold
   import           Data.Default            (def)
+  import           Validation              (Validation(..))
 
   main :: IO ()
   main = do
@@ -73,99 +105,90 @@ description: |
 
   ## API overview
 
-  The module exposes four levels of streaming, each with variants for parameters (`P`) and typed decoding (`As`).
+  All stream-returning functions are polymorphic over `MonadIO m => Stream m ...` (plus `MonadCatch m` for `Stream.bracketIO`-backed pool, routing, and session streams), so they work directly in `IO`, `BoltM`, `ReaderT`/`RIO`, or `effectful` stacks without manual hoisting.
 
-  Streams from pool, routing, and session functions are ordinary values — you can store them, pass them around, and compose them freely. Connection lifetime is tied to the stream via `bracketIO`: the connection is acquired when consumption begins and released when the stream completes or errors.
+  ### Bracketed streaming (headers, chunks, `QueryMeta`, `DISCARD`)
 
-  ### Direct connection
-
-  Use when you manage the connection yourself:
+  When you need column names (`rsFields`), batch-level chunks (`rsChunks`), final `QueryMeta` / `QueryStats`, per-query `soFetchSize`, or deterministic `DISCARD` cleanup even if the stream is not consumed:
 
   ```haskell
-  -- Raw records
-  queryStream   :: Connection -> Text -> IO (Stream IO Record)
-  queryStreamP  :: Connection -> Text -> HashMap Text Ps -> IO (Stream IO Record)
+  data StreamOptions = StreamOptions
+    { soFetchSize :: !(Maybe Int64) -- ^ Override PULL batch size (> 0 or -1)
+    }
 
-  -- Decoded records (throws DecodeError on failure)
-  queryStreamAs  :: RowDecoder a -> Connection -> Text -> IO (Stream IO a)
-  queryStreamPAs :: RowDecoder a -> Connection -> Text -> HashMap Text Ps -> IO (Stream IO a)
+  data ResultStream m = ResultStream
+    { rsFields  :: !(Vector Text)
+    , rsChunks  :: !(Stream m (Vector Record))
+    , rsRecords :: !(Stream m Record)
+    }
+
+  withQueryStream   :: (MonadIO m, MonadMask m) => StreamOptions -> Connection  -> Text -> HashMap Text Ps -> (ResultStream m -> m a) -> m (a, QueryMeta)
+  withBoltStream    ::                             StreamOptions                -> Text -> HashMap Text Ps -> (ResultStream BoltM -> BoltM a) -> BoltM (a, QueryMeta)
+  withPoolStream    :: (MonadIO m, MonadMask m) => StreamOptions -> BoltPool    -> Text -> HashMap Text Ps -> (ResultStream m -> m a) -> m (a, QueryMeta)
+  withRoutingStream :: (MonadIO m, MonadMask m) => StreamOptions -> RoutingPool -> AccessMode -> Text -> HashMap Text Ps -> (ResultStream m -> m a) -> m (a, QueryMeta)
+  withSessionStream :: (MonadIO m, MonadMask m) => StreamOptions -> Session     -> AccessMode -> Text -> HashMap Text Ps -> (ResultStream m -> m a) -> m (a, QueryMeta)
   ```
 
-  ### Connection pool
-
-  Acquires a pooled connection when the stream is consumed and returns it when the stream finishes:
+  Example: streaming chunks in `BoltM` inside an explicit read transaction while running secondary enrichment queries on the same connection:
 
   ```haskell
-  poolStream   :: BoltPool -> Text -> Stream IO Record
-  poolStreamP  :: BoltPool -> Text -> HashMap Text Ps -> Stream IO Record
-  poolStreamAs :: RowDecoder a -> BoltPool -> Text -> Stream IO a
-  poolStreamPAs :: RowDecoder a -> BoltPool -> Text -> HashMap Text Ps -> Stream IO a
+  Bolt.withReadTransaction' pool $ \conn -> Bolt.runBolt conn $ do
+    (results, meta) <- BoltS.withBoltStream
+      BoltS.defaultStreamOptions{ BoltS.soFetchSize = Just 100 }
+      "MATCH (p:Person) RETURN p.id AS id"
+      mempty
+      $ \rs -> do
+          let decodedChunks = BoltS.decodeChunkStreamEither (Bolt.field "id" Bolt.int64) (BoltS.rsFields rs) (BoltS.rsChunks rs)
+          Stream.fold (Fold.foldlM' enrichBatch (pure [])) decodedChunks
+    pure (results, meta)
   ```
 
-  Example:
+  ### Composable & tolerant decoding (`Either DecodeError`)
+
+  Instead of aborting the whole stream on the first malformed row, use the `Either DecodeError` combinators or `*PAsEither` variants:
 
   ```haskell
-  pool <- Bolt.createPool vc Bolt.defaultPoolConfig
-
-  let people = BoltS.poolStreamAs personDecoder pool "MATCH (p:Person) RETURN p.name, p.age"
-  Stream.mapM_ print people
-
-  Bolt.destroyPool pool
+  decodeStreamEither      :: Monad m   => RowDecoder a -> Vector Text -> Stream m Record -> Stream m (Either DecodeError a)
+  decodeStream            :: MonadIO m => RowDecoder a -> Vector Text -> Stream m Record -> Stream m a
+  decodeChunkStreamEither :: Monad m   => RowDecoder a -> Vector Text -> Stream m (Vector Record) -> Stream m (Vector (Either DecodeError a))
+  decodeChunkStream       :: MonadIO m => RowDecoder a -> Vector Text -> Stream m (Vector Record) -> Stream m (Vector a)
   ```
 
-  ### Routing pool (clusters)
+  ### Pure stream entry points (`bracketIO`)
 
-  Routes queries to the appropriate cluster member based on access mode:
+  Streams from pool, routing, and session functions are ordinary values that acquire resources when consumption begins and release them (with `DISCARD` if stopped early) when consumption ends or errors:
 
-  ```haskell
-  routingStream   :: RoutingPool -> AccessMode -> Text -> Stream IO Record
-  routingStreamP  :: RoutingPool -> AccessMode -> Text -> HashMap Text Ps -> Stream IO Record
-  routingStreamAs :: RowDecoder a -> RoutingPool -> AccessMode -> Text -> Stream IO a
-  routingStreamPAs :: RowDecoder a -> RoutingPool -> AccessMode -> Text -> HashMap Text Ps -> Stream IO a
-  ```
+  - **Direct connection:** `queryStream`, `queryStreamP`, `queryStreamAs`, `queryStreamPAs`, `queryStreamPAsEither` (caller-owned `Connection`; use `withQueryStream` or `withBoltStream` when stopping early to guarantee `DISCARD` before reusing the connection)
+  - **Connection pool:** `poolStream`, `poolStreamP`, `poolStreamAs`, `poolStreamPAs`, `poolStreamPAsEither`, `poolChunkStreamP`
+  - **Routing pool:** `routingStream`, `routingStreamP`, `routingStreamAs`, `routingStreamPAs`, `routingStreamPAsEither`
+  - **Session (causal consistency):** `sessionReadStream`, `sessionReadStreamP`, `sessionReadStreamAs`, `sessionReadStreamPAs`, `sessionReadStreamPAsEither`, `sessionWriteStream`, `sessionWriteStreamP`, `sessionWriteStreamAs`, `sessionWriteStreamPAs`, `sessionWriteStreamPAsEither`
 
-  Example:
+  ### Batched streaming writes (`UNWIND`)
 
-  ```haskell
-  let results = BoltS.routingStreamAs decoder routingPool ReadAccess "MATCH (n) RETURN n"
-  items <- Stream.fold Fold.toList results
-  ```
-
-  ### Session (causal consistency)
-
-  Runs streaming queries inside managed transactions with automatic bookmark tracking and read/write routing:
+  For constant-memory bulk ingestion from a stream into Neo4j:
 
   ```haskell
-  sessionReadStream    :: Session -> Text -> Stream IO Record
-  sessionWriteStream   :: Session -> Text -> Stream IO Record
-  sessionReadStreamAs  :: RowDecoder a -> Session -> Text -> Stream IO a
-  sessionWriteStreamAs :: RowDecoder a -> Session -> Text -> Stream IO a
-  -- + P variants for parameters
+  writeBatches  :: MonadIO m => Int -> Connection -> Text -> Text -> Stream m Ps -> m Int
+  writeBatchesP :: MonadIO m => Int -> Connection -> Text -> Text -> HashMap Text Ps -> Stream m Ps -> m Int
   ```
 
   Example:
 
   ```haskell
-  session <- Bolt.createSession pool Bolt.defaultSessionConfig
-
-  -- Write some data
-  Stream.fold Fold.drain $
-    BoltS.sessionWriteStream session "CREATE (p:Person {name: 'Alice'})"
-
-  -- Read it back (guaranteed to see Alice via bookmarks)
-  Stream.mapM_ print $
-    BoltS.sessionReadStreamAs personDecoder session "MATCH (p:Person) RETURN p.name, p.age"
+  written <- Bolt.withTransaction' pool $ \conn ->
+    BoltS.writeBatches 500 conn
+      "UNWIND $batch AS row CREATE (:Event {id: row})"
+      "batch"
+      eventStream
   ```
 
-  ## Low-level: pullStream
+  ### Low-level: `pullStream`
 
-  If you need to run a query with custom RUN parameters and then stream the PULL phase yourself:
+  If you manually sent a low-level `requestResponseRunIO` and want to stream the `PULL` phase directly:
 
   ```haskell
   pullStream :: Connection -> IO (Stream IO Record)
   ```
-
-  This expects the connection to already be in `Streaming` or `TXstreaming` state (after a RUN has been acknowledged). It handles PULL batching and state transitions automatically.
 
   ## Naming convention
 
@@ -173,32 +196,34 @@ description: |
   |---|---|
   | *(none)* | No parameters, raw `Record` stream |
   | `P` | With parameters (`HashMap Text Ps`) |
-  | `As` | Decoded via `RowDecoder a`, no parameters |
-  | `PAs` | Decoded via `RowDecoder a`, with parameters |
+  | `As` | Decoded via `RowDecoder a` (throws on error), no parameters |
+  | `PAs` | Decoded via `RowDecoder a` (throws on error), with parameters |
+  | `PAsEither` | Decoded via `RowDecoder a` as `Either DecodeError a`, with parameters |
 
   ## Supported GHC versions
 
-  9.6.7, 9.8.4, 9.10.3, 9.12.3
+  9.6.7, 9.8.4, 9.10.3, 9.12.3, 9.12.4
 
   ## License
 
   Apache-2.0
 description-type: markdown
-hash: f00705c30492ed3d1bf34def22db21379701668654660d9921e2b23c1d420de2
+hash: c2a9c496820162ad30452721c278152f78a713576e21ae6300179ad09a3fa573
 homepage: https://github.com/philippedev101/bolty-streamly#readme
-latest: 0.1.0.2
+latest: 0.2.0.0
 license-name: Apache-2.0
 maintainer: philippedev101@gmail.com
 synopsis: Streamly streaming interface for bolty Neo4j driver
 test-bench-deps:
   base: '>=4.18 && <5'
-  bolty: '>=0.2.0.0 && <0.3'
+  bolty: '>=0.3.0.0 && <0.4'
   bolty-streamly: '>=0'
-  data-default: '>=0'
-  packstream-bolt: '>=0.1 && <0.2'
-  sandwich: '>=0'
+  data-default: '>=0.7 && <0.9'
+  exceptions: '>=0.10 && <0.11'
+  packstream-bolt: '>=0.1.1.0 && <0.2'
+  sandwich: '>=0.2 && <0.4'
   streamly-core: '>=0.2 && <0.3'
   text: '>=2.0 && <2.2'
   unordered-containers: '>=0.2 && <0.3'
-  validation-selective: '>=0'
+  validation-selective: '>=0.2 && <0.3'
   vector: '>=0.13 && <0.14'
