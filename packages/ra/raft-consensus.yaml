@@ -1,5 +1,6 @@
 all-versions:
 - 0.2.0.0
+- 0.3.0.0
 author: Laurent P. René de Cotret
 basic-deps:
   base: '>=4.18 && <4.23'
@@ -8,11 +9,38 @@ basic-deps:
   io-classes: ^>=1.11
   microlens-platform: ^>=0.4
   random: ^>=1.3
+  retry: ^>=0.9
   transformers: ^>=0.6
 changelog: |
   # Revision history for raft-consensus
 
-  ## 0.2.0.0 -- Unreleased
+  ## 0.3.0.0
+
+  The major improvement in this release is that client requests are now automatically idempotent, with no added configuration
+  needed.
+
+  To support this, breaking changes were needed, including the way requests are managed client-side, and what data
+  needs to be persisted by the cluster. See details below.
+
+  ### Breaking changes
+
+  * Added a session registration system for clients and admins. This means that calling `withSession` will first communicate
+    with the Raft cluster to register a session.
+    In order to do this, a few types had to change, namely `ClientRequestId` / `AdminRequestId`, and `ClientImplementation` / `AdminImplementation`.
+  * `withSession` now takes a seed, non-empty list of cluster nodes to contact, rather than a single node. This seed list is only used for session registration.
+  * A session now automatically synchronizes with a Raft cluster regarding membership, including leader changes. This means that a session
+  * Requests are now scoped: requests are now created and used using `withRequest`, which safely manages the lifetime of requests to prevent correctness and performance issues.
+    can recover from a state where the leader is unknown by many nodes in the cluster (#24).
+  * Removed `UnexpectedResponse` from the constructors of `SessionError`, since it should truly never happen in practice.
+
+  ### Other changes
+
+  * Fixed an issue where server threads spawned from `Distributed.Process.Raft.runRaftServer` would not get cleaned up properly following a crash.
+  * Improved performance by forking few threads, including for each heartbeat, which increased throughput by between 20% and 40%.
+  * Improved performance by batching handling of `AppendEntries` RPC in followers, increasing throughput by 50% in certain high-pressure scenarios.
+  * Removed `UnexpectedResponse` from the constructors of `SessionError`, since it should truly never happen in practice.
+
+  ## 0.2.0.0
 
   ### Breaking changes
 
@@ -22,7 +50,7 @@ changelog: |
   * Data constructors no longer have a `Mk` prefix.
   * `SessionId` and the types needed to serialize requests and responses are now exported.
 
-  ## 0.1.1.0 -- 2026-11-30
+  ## 0.1.1.0
 
   * Improved that latency of service read-only requests. In version 0.1.0.0, a read-only request
     could never be served faster than a heartbeat period. Starting with version 0.1.1.0, read-only
@@ -33,7 +61,7 @@ changelog: |
   * Persisting log entries and replicating across the cluster is now performed in parallel, which can
     increase throughput by a factor of 2x under load (#15).
 
-  ## 0.1.0.0 -- 2026-11-26
+  ## 0.1.0.0
 
   * First version. Released on an unsuspecting world.
 changelog-type: markdown
@@ -52,6 +80,7 @@ description: |
   * Membership changes;
   * Client request pipelining;
   * Read-only query optimizations;
+  * Automatic client request idempotency;
 
   The goal is to have feature-parity with industry standard implementations such as [etcd's Raft implementation](https://github.com/etcd-io/raft).
 
@@ -60,13 +89,13 @@ description: |
   This library can be built using `cabal`:
 
   ```sh
-  $ cabal build
+  $ cabal build raft-consensus
   ```
 
   and tests can be run with:
 
   ```sh
-  $ cabal test
+  $ cabal test raft-consensus
   ```
 
   ### Deterministic simulation testing
@@ -78,13 +107,22 @@ description: |
   Without schedule exploration, a simulated trace is run from these initial conditions. This is relatively fast, and allows to explore the behavior of the system under many initial conditions. You can tweak the number of tests run in this mode using the `quichcheck-tests` option. For example:
 
   ```sh
-  cabal test --test-options='--quickcheck-tests=1000'
+  cabal test raft-consensus --test-options='--quickcheck-tests=1000'
   ```
 
   With schedule exploration, the system is started in randomly-generated conditions. However, whenever the simulation reaches a branching-point, timing-wise, both branches are explored separately as tests. This is much slower, but allows to detect races in the execution of a cluster. You can tweak the number of tests in this mode using the `num-racy-tests` option. For example:
 
   ```sh
-  cabal test --test-options='--num-racy-tests=5'
+  cabal test raft-consensus --test-options='--num-racy-tests=5'
+  ```
+
+  There's also an endurance test, which lets a cluster evolve over a much longer simulated period. This lets the simulator explore the consequences of running for a long time, but only does so for a single seed.
+
+  Normally, the default duration is very short. You can set the amount of simulated time using `endurance-seconds`:
+
+  ```sh
+  # Simulate 6 hours (21600 seconds) of activity
+  cabal test raft-consensus --test-options='--endurance-seconds=21600'
   ```
 
   ### Replaying a failure
@@ -93,7 +131,7 @@ description: |
   During the course of development, you may see a test failure for the deterministic simulation test suite:
 
   ```sh
-  $ cabal test
+  $ cabal test raft-consensus
   Running 1 test suites...
   Test suite raft-consensus-test: RUNNING...
   raft-consensus
@@ -108,18 +146,19 @@ description: |
   This is great news! You can replay the specific failing scenario using `--quickcheck-replay` in combination with `test-options`:
 
   ```sh
-  $ cabal test --test-options='--quickcheck-replay="(SMGen 6009993106432336185 7272677387067049729,0)"'
+  $ cabal test raft-consensus --test-options='--quickcheck-replay="(SMGen 6009993106432336185 7272677387067049729,0)"'
   ```
 description-type: markdown
-hash: 79ba0ed7c01bf4efc55d7e6ea866cb78c15661fa59f85868f1434b18634ccbb6
+hash: 6ff3f6a862a1a0eb93600c13e756e333bb452bc035289f4767ee8c85d96c25cf
 homepage: https://github.com/LaurentRDC/distributed-consensus
-latest: 0.2.0.0
+latest: 0.3.0.0
 license-name: BSD-3-Clause
 maintainer: laurent.decotret@outlook.com
 synopsis: Haskell implementation of the Raft consensus protocol
 test-bench-deps:
   async: '>=0'
   base: '>=4.18 && <4.23'
+  bytestring: '>=0'
   containers: '>=0'
   deepseq: '>=0'
   io-classes: '>=0'
@@ -128,6 +167,7 @@ test-bench-deps:
   pretty-simple: ^>=4.1
   raft-consensus: '>=0'
   random: '>=0'
+  retry: '>=0'
   stm: '>=0'
   tagged: ^>=0.8
   tasty: '>=1.5 && <1.6'
