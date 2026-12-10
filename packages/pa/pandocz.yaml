@@ -1,34 +1,184 @@
 all-versions:
 - 0.0.1
 - 0.0.2
+- 0.1.0.0
 author: Tony Morris <ʇǝu˙sıɹɹoɯʇ@ןןǝʞsɐɥ>
 basic-deps:
-  base: '>=4.9 && <6'
-  blaze-html: '>=0.4 && <1'
-  bytestring: '>=0.11 && <1'
-  citeproc: '>=0.8 && <1'
-  containers: '>=0.6 && <1'
-  data-default: '>=0.7 && <1'
-  doctemplates: '>=0.11 && <1'
-  lens: '>=5 && <6'
-  pandoc: '>=3.2 && <3.3'
-  pandoc-types: '>=1.23 && <1.24'
-  skylighting: '>=0.14 && <1'
-  skylighting-core: '>=0.14 && <1'
-  stringz: '>=0.0.1 && <1'
-  texmath: '>=0.12 && <1'
-  text: '>=2 && <3'
+  base: '>=4.18 && <5'
+  blaze-html: '>=0.9.1 && <0.10'
+  bytestring: '>=0.11.4 && <0.13'
+  containers: '>=0.6.7 && <0.9'
+  deepseq: '>=1.4.8 && <1.6'
+  doctemplates: '>=0.11.1 && <0.12'
+  lens: '>=5.2.1 && <6'
+  pandoc: '>=3.14 && <3.15'
+  pandoc-types: '>=1.23.1 && <1.24'
+  profunctors: '>=5.6 && <6'
+  skylighting-core: '>=0.15.0.1 && <0.16'
+  stringz: '>=0.1 && <0.2'
+  text: '>=2.0.2 && <3'
 changelog: |
+  0.1.0.0
+
+  * Rewritten to the classy optics recipe; not compatible with 0.0.2.
+    * Every field and constructor has a name, a class whose method is an optic
+      (`NLike`, method `n`), replacing the `HasX` and `AsX` classes.
+    * pandoc-types' constructors with several fields hold products of their own
+      (`CodeBlock`, `Header`, `Table`, `Division`, `Link`, `Spanned`, ...); the
+      constructors of `Block` and `Inline` that hold them are renamed
+      (`BlockHeader`, `InlineLink`, `InlineFormula`, ...).
+    * Every data type has a manifest `lawNamesT`, a synonym `InheritT`, and,
+      for a product, a construction function `mkT`.
+    * Conversions with pandoc's types: a getter instance of each data type's
+      own name for pandoc's type (`the block`), and `toPandocT` back, replacing
+      the `isT` isos.
+    * pandoc's option types are copied (`MathMethod`, `WrapOption`,
+      `TrackChanges`, ...); `EPUBVersion` and `HTMLSlideVariant` are
+      `EpubVersion` and `HtmlSlideVariant`.
+    * The fields of pandoc's `ReaderOptions` and `WriterOptions` are names with
+      a lens instance for pandoc's records.
+    * Removed: the `Read` instances, `Text.Pandoc.Z.Combinators`,
+      `Text.Pandoc.Z.Util` (use `runPure`), `highlightingLangs`, `convertMath`
+      and `readEndNoteXMLCitation`.
+    * `readTSV` reads TSV (it read CSV).
+    * New readers and writers of pandoc 3.14.
+  * Depends on pandoc 3.14 and stringz 0.1, whose `the` and `inherit` it
+    re-exports.
+  * Hedgehog tests of the laws of every instance, doctests, and criterion
+    benchmarks.
+  * Moved to <https://gitlab.com/system-f/code/pandocz>.
+
   0.0.1
 
   * This change log starts
 changelog-type: markdown
-description: Lenses and other API for the Pandoc data type
-description-type: haddock
-hash: c4d682c657dad95ec51253f23122cd7757b50bf51ddd53b4cbc8a1ff3237f61c
-homepage: https://gitlab.com/tonymorris/pandocz
-latest: 0.0.2
+description: |
+  # pandocz
+
+  ![System F](https://logo.systemf.com.au/systemf-450.png)
+
+  Classy optics for the [pandoc](https://hackage.haskell.org/package/pandoc)
+  document and options.
+
+  pandocz holds a copy of pandoc-types' document (`Pandoc`, `Block`, `Inline`,
+  `Meta`, ...) and of pandoc's option types (`MathMethod`, `WrapOption`, ...),
+  in which every field and every constructor has a name: a class whose method is
+  an optic, of the strongest kind its data type allows. A name works across
+  every data type that has it:
+
+  * `attr` is a lens of `Code`, `Header` and `Division`, and an affine traversal
+    of `Inline` and `Block`, which reach it through some of their constructors;
+  * `str` is a prism of `Inline`;
+  * `tabStop` is a lens of pandoc's `ReaderOptions` and `WriterOptions`.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Control.Lens
+  import Data.Text (Text)
+  import Text.Pandoc.Class (runPure)
+  import Text.Pandoc.Error (PandocError)
+  import Text.Pandoc.Options (def)
+  import Text.Pandoc.Z
+
+  -- Every URL that a link of the document points to.
+  urls :: Pandoc -> [Text]
+  urls = toListOf (blocks . traverse . paragraph . traverse . link . target . url)
+
+  -- Read Markdown, and write it back with tabs of 8.
+  roundTrip :: Text -> Either PandocError Text
+  roundTrip t = runPure $ do
+    d <- readMarkdown def t
+    writeMarkdown (def & tabStop .~ 8) d
+  ```
+
+  ## Design
+
+  pandocz follows the [classy optics recipe](standards/.agents/skills/classy-optics/SKILL.md):
+
+  * Every data type is a product, or a sum whose constructors have at most one
+    argument. pandoc-types' constructors with several fields hold a product of
+    their own: `CodeBlock`, `RawBlock`, `OrderedList`, `Header`, `Table`,
+    `Figure`, `Division` (pandoc's `Div`) for `Block`; `Quoted`, `Cite`, `Code`,
+    `Math`, `RawInline`, `Link`, `Image`, `Spanned` (pandoc's `Span`) for
+    `Inline`. pandoc-types' tuples (`Attr`, `Target`, `ColSpec`,
+    `ListAttributes`, a definition list's items) are products too.
+  * Each data type `T` has a class `TLike` whose method `t` is an optic to `T`,
+    a manifest `lawNamesT`, a construction function `mkT` for a product, and a
+    synonym `InheritT` of the names that a data type holding it inherits.
+  * A name is read with `the` (one value: an iso, a lens or a getter),
+    `preview`/`has` (at most one) or `toListOf`; never with `view`.
+  * There is no record syntax, and no `Read` instance.
+
+  `Text.Pandoc.Z` re-exports every module, and `the` and `inherit` from
+  [stringz](https://gitlab.com/system-f/code/stringz).
+
+  ### Conversions with pandoc
+
+  Each copied data type `T` has, for pandoc's type, an instance of its own name
+  that is a getter, which converts it (`the block :: D.Block -> Block`), and a
+  function back, `toPandocT`. The two are inverse. `Text.Pandoc.Z.Readers` and
+  `Text.Pandoc.Z.Writers` give pandoc's readers and writers at pandocz's
+  `Pandoc` through them.
+
+  pandoc's `ReaderOptions` and `WriterOptions` are not copied: each of their
+  fields has a name, with a lens for pandoc's record (`extensions`, `tabStop`,
+  `mathMethod`, ...). A field whose type is one of pandoc's option types is
+  read and set as pandocz's copy of it.
+
+  Two copies differ from pandoc-types on purpose: `Format` compares its name
+  exactly (pandoc-types ignores case), and `Citation`'s `Ord` agrees with its
+  `Eq` (pandoc-types compares only the hash).
+
+  ## Development
+
+  ```sh
+  cabal build all --ghc-options=-Werror
+  cabal test all
+  cabal bench operations
+  hlint src test doctest bench
+  fourmolu --mode check $(find src test bench doctest -name '*.hs')
+  ```
+
+  Build before running doctests in a fresh checkout so Cabal has written the
+  GHC package environment.
+
+  ### Generated modules
+
+  Every module under `src/` and every module under `test/` except
+  `test/Laws.hs` is written by the generator in `gen/`, from the data types and names in
+  `gen/spec.py`. Change `spec.py` (or `gen.py`/`gentest.py`), not the
+  generated modules, then:
+
+  ```sh
+  gen/regenerate.sh   # write src and test, and format them with fourmolu
+  ```
+
+  If modules were added or removed, copy `gen/modules.txt` into the library's
+  `exposed-modules` and `gen/testmodules.txt` into the `hedgehog` test suite's
+  `other-modules`. The expected output of each doctest is kept in
+  `gen/outputs.json`; after adding or changing a doctest, `gen/fill.sh` evaluates
+  every doctest in GHCi and records the outputs. The generator needs Python 3
+  and nothing else.
+description-type: markdown
+hash: 5a80930d901b1469ef6583d74292abd23190da3354094f37f47768e83380c7b2
+homepage: https://gitlab.com/system-f/code/pandocz
+latest: 0.1.0.0
 license-name: BSD-3-Clause
 maintainer: Tony Morris <ʇǝu˙sıɹɹoɯʇ@ןןǝʞsɐɥ>
-synopsis: Lenses for Pandoc
-test-bench-deps: {}
+synopsis: Classy optics for the Pandoc document and options
+test-bench-deps:
+  base: '>=0'
+  containers: '>=0'
+  criterion: '>=1.6 && <1.7'
+  doctemplates: '>=0'
+  doctest-parallel: '>=0.3 && <0.5'
+  hedgehog: '>=1.2 && <2'
+  lens: '>=0'
+  pandoc: '>=0'
+  pandoc-types: '>=0'
+  pandocz: '>=0'
+  skylighting: '>=0.15.0.1 && <0.16'
+  skylighting-core: '>=0'
+  stringz: '>=0'
+  text: '>=0'
