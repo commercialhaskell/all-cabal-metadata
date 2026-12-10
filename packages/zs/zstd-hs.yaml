@@ -1,0 +1,179 @@
+all-versions:
+- 0.1.0.0
+author: Michael Chavinda
+basic-deps:
+  base: '>=4.16 && <5'
+  bytestring: '>=0.11 && <0.13'
+changelog: |
+  # Revision history for zstd-hs
+
+  ## 0.1.0.0
+
+  * Initial pure Haskell implementation of Zstandard (RFC 8878) compression and
+    decompression, depending only on `base` and `bytestring`.
+  * `Codec.Compression.Zstd`: one-shot strict `ByteString` API (`compress`,
+    `compressWith`, `decompress`, `decompressWith`), configuration records
+    (`CompressParams`, `DecompressParams`), raw and formatted dictionary support
+    (`rawDictionary`, `parseDictionary`), and structured `ZstdError` values.
+  * `Codec.Compression.Zstd.Stream`: pure incremental `DecompressStream`
+    (`decompressStream`, single-frame `decompressFrameStream`) and
+    `CompressStream` (`compressStream` with `Feed`, `Flush`, and `Finish`).
+  * `Codec.Compression.Zstd.Lazy`: lazy `ByteString` compression and
+    decompression built directly on the pure streaming state machine.
+  * Full RFC 8878 feature support: multi-frame streams, skippable frames
+    (`0x184D2A50`–`0x184D2A5F`), xxHash64 32-bit content checksums, raw/RLE/
+    compressed blocks, 1-stream and 4-stream Huffman (including treeless reuse
+    and FSE-compressed weights), predefined/RLE/custom FSE sequence tables,
+    repeat offsets, and `maxWindowLog` DoS protection.
+  * Ported upstream `meta/zstd` golden decompression, decompression-error,
+    compression, dictionary, conformance, streaming, fuzzer, and long-match tests
+    cross-checked against the reference `zstd` CLI.
+changelog-type: markdown
+description: |
+  <div align="center">
+    <a href="https://hackage.haskell.org/package/zstd-hs">
+      <img src="https://img.shields.io/hackage/v/zstd-hs" alt="Hackage Latest Release"/>
+    </a>
+    <a href="https://github.com/mchav/zstd-hs/actions/workflows/haskell-ci.yml">
+      <img src="https://github.com/mchav/zstd-hs/actions/workflows/haskell-ci.yml/badge.svg" alt="CI"/>
+    </a>
+  </div>
+
+  # zstd-hs
+
+  A pure Haskell implementation of the [Zstandard (RFC 8878)](https://datatracker.ietf.org/doc/html/rfc8878) compression and decompression algorithm.
+
+  ## Why this library?
+
+  * **Fast compile times & zero C dependencies**: depends only on `base` and `bytestring` (no bundled C sources, no `cc-options`, no FFI), compiling cleanly from scratch in seconds.
+  * **Portable across GHC backends**: works cleanly on 64-bit and 32-bit targets (including WASM and JS backends where C FFI is unavailable).
+  * **Pure streaming & typed errors**: incremental compression and decompression are pure state machines (no `IO` handles), with structured `ZstdError` values instead of untyped strings or exceptions.
+  * **Full RFC 8878 support**: multi-frame streams, skippable frames, xxHash64 content checksums, raw and formatted (`0xEC30A437`) dictionaries, treeless Huffman literals, FSE/RLE/predefined sequence tables, and `maxWindowLog` DoS limits.
+
+  ## Install
+
+  To use as a dependency in a Cabal project:
+
+  ```cabal
+  build-depends:
+    , base       >= 4.16 && < 5
+    , bytestring >= 0.11 && < 0.13
+    , zstd-hs    >= 0.1  && < 0.2
+  ```
+
+  Works with GHC 9.4 through 9.12.
+
+  ## Quick Start
+
+  ### Strict `ByteString`
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Codec.Compression.Zstd
+  import qualified Data.ByteString as BS
+
+  main :: IO ()
+  main = do
+    let input = BS.replicate 10000 0x61 <> "hello zstd!"
+        compressed = compress input
+    case decompress compressed of
+      Left err     -> print err
+      Right output -> print (output == input)
+  ```
+
+  ### Custom Parameters & Checksums
+
+  ```haskell
+  let params = defaultCompressParams
+        { compressionLevel = 9
+        , writeChecksum    = True
+        }
+      compressed = compressWith params input
+
+  let dParams = defaultDecompressParams
+        { maxWindowLog   = 22   -- 4 MiB DoS guard
+        , verifyChecksum = True
+        }
+      result = decompressWith dParams compressed
+  ```
+
+  ### Lazy `ByteString`
+
+  ```haskell
+  import qualified Codec.Compression.Zstd.Lazy as ZstdL
+  import qualified Data.ByteString.Lazy as BSL
+
+  roundTrip :: BSL.ByteString -> BSL.ByteString
+  roundTrip = ZstdL.decompress . ZstdL.compress
+  ```
+
+  ### Pure Incremental Streaming
+
+  Neither `CompressStream` nor `DecompressStream` requires `IO`:
+
+  ```haskell
+  import Codec.Compression.Zstd
+  import Codec.Compression.Zstd.Stream
+  import qualified Data.ByteString as BS
+
+  -- Incremental compression with mid-frame Flush
+  compressChunks :: [ByteString] -> ByteString
+  compressChunks chunks = go (compressStream defaultCompressParams) chunks []
+    where
+      go CompressDone _ acc = BS.concat (reverse acc)
+      go (Output out next) cs acc = go next cs (out : acc)
+      go (SupplyInput k) [] acc = go (k Finish) [] acc
+      go (SupplyInput k) (c : cs) acc = go (k (Feed c)) cs acc
+
+  -- Single-frame decompression returning unconsumed trailing bytes
+  decompressOneFrame :: ByteString -> Either ZstdError (ByteString, ByteString)
+  decompressOneFrame bs = go (decompressFrameStream defaultDecompressParams) [bs] []
+    where
+      go (Done leftover) _ acc = Right (BS.concat (reverse acc), leftover)
+      go (DecompressError err) _ _ = Left err
+      go (Emit out next) cs acc = go next cs (out : acc)
+      go (NeedInput k) [] acc = go (k BS.empty) [] acc
+      go (NeedInput k) (c : cs) acc = go (k c) cs acc
+  ```
+
+  ### Dictionaries (Raw & Formatted)
+
+  ```haskell
+  -- Raw content-only dictionary
+  let dict = rawDictionary trainingSampleBytes
+
+  -- Or a formatted zstd dictionary (trained with `zstd --train`)
+  Right fmtDict <- parseDictionary <$> BS.readFile "my.dict"
+
+  let cParams = defaultCompressParams { compressDict = Just fmtDict }
+      dParams = defaultDecompressParams { decompressDict = Just fmtDict }
+      compressed = compressWith cParams payload
+      Right restored = decompressWith dParams compressed
+  ```
+
+  ## Conformance & Testing
+
+  The test suite ports the golden files and core conformance tests from [`meta/zstd/tests`](https://github.com/meta/zstd/tree/dev/tests) (`golden-decompression`, `golden-decompression-errors`, `golden-compression`, `golden-dictionaries`, `dict-files`, `invalidDictionaries.c`, `fuzzer.c`, `zstreamtest.c`, and `longmatch.c`) and cross-checks compression and decompression in both directions against the reference `zstd` CLI.
+
+  ```bash
+  cabal test
+  ```
+
+  ## License
+
+  MIT — see [LICENSE](LICENSE).
+description-type: markdown
+hash: 90124b10c7ea35b18b91b87108741c4e01b639aafee572734130d1ad5c6c6e75
+homepage: https://github.com/mchav/zstd-hs
+latest: 0.1.0.0
+license-name: MIT
+maintainer: mschavinda@gmail.com
+synopsis: Pure Haskell implementation of Zstandard (RFC 8878)
+test-bench-deps:
+  base: '>=4.16 && <5'
+  bytestring: '>=0.11 && <0.13'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.4 && <1.6'
+  process: '>=1.6 && <1.7'
+  zstd-hs: '>=0'
