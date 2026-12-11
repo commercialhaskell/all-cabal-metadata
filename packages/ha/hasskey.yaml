@@ -1,0 +1,220 @@
+all-versions:
+- 1.0.0.0
+author: tokunaga
+basic-deps:
+  base: '>=4.22 && <4.23'
+  bytestring: '>=0.12.2 && <0.13'
+  cborg: '>=0.2.10 && <0.3'
+  crypton: '>=2.3 && <2.4'
+  crypton-connection: '>=0.4.6 && <0.5'
+  data-default: '>=0.8 && <0.9'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.5 && <1.6'
+  hasskey: '>=0'
+  qrcode-core: '>=0.9.12 && <0.10'
+  ram: '>=0.22 && <0.23'
+  text: '>=2.1.3 && <2.2'
+  time: '>=1.15 && <1.16'
+  unix: '>=2.8 && <2.9'
+  websockets: '>=0.13 && <0.14'
+changelog: |
+  # Changelog
+
+  ## 1.0.0.0 — 2026-12-10
+
+  First release. Verified end to end with an iPhone from Windows 11
+  (registration and authentication under `hasskey.test`).
+
+  - `Hasskey`: `register` and `authenticate`; a `VerifiedAssertion` exists only
+    after the signature, RP ID, user presence and user verification checked.
+  - `authenticateChallenge`, `AssertionEvidence` and `verifyEvidence`: approvals
+    bound to a caller's challenge that anyone can verify again later.
+  - RP IDs without a domain: `<application>.<uuid>.hasskey.invalid`, with the
+    UUID created once and persisted (`loadOrCreateRealm`).
+  - PXP 1.0 WD: QR payload, BLE advertisement decryption (proximity only),
+    WebSocket tunnel with `fido.cable`, Noise_KNpsk0_P256_AESGCM_SHA256,
+    message padding and counters.
+  - CTAP 2.x makeCredential / getAssertion (ES256), WebAuthn checks in Haskell.
+  - Windows BLE scanner (C++/WinRT for OS access only); terminal QR with fixed
+    colours that does not depend on the theme.
+
+  Not yet: BLE data channel (L2CAP), other platforms' BLE scanning, Android and
+  the `hasskey.invalid` realm on real devices, independent security review.
+changelog-type: markdown
+description: |
+  # hasskey
+
+  **Phone passkeys for native Haskell programs — no browser, no web server, no domain.**
+
+  ![version](https://img.shields.io/badge/version-1.0.0-blue)
+  ![GHC](https://img.shields.io/badge/GHC-9.14-5e5086)
+  ![license](https://img.shields.io/badge/license-Apache--2.0-green)
+
+  hasskey lets a command-line program register and verify passkeys stored on the user's phone. The program shows a QR code in the terminal. The user scans it with the stock camera and confirms with Face ID, a fingerprint or a PIN. The program then verifies the signed result itself.
+
+  ## Features
+
+  - **Works with the passkeys people already have.** iCloud Keychain and Google Password Manager, through the standard FIDO hybrid flow (PXP). No companion app.
+  - **No infrastructure to run.** No authentication server, no local web server, no domain to buy. RP IDs like `myapp.<uuid>.hasskey.invalid` are unique without DNS.
+  - **Verified in Haskell.** RP ID hash, user presence, user verification, credential ID and the ES256 signature are checked by the library. A success value cannot be built without passing them.
+  - **End-to-end encrypted.** BLE proximity proof, then `Noise_KNpsk0_P256_AESGCM_SHA256` over the standard tunnel service, which only relays ciphertext.
+  - **Fails closed.** Every failure is a typed error; nothing is skipped on timeouts, network errors or odd responses.
+  - **Protocol logic in Haskell.** Native code is limited to reading BLE advertisements from the OS. Cryptography comes from `crypton`.
+
+  ## Quick start
+
+  ```haskell
+  import Hasskey
+
+  main :: IO ()
+  main = do
+      realm <- either (fail . show) pure =<< loadOrCreateRealm "realm" "myapp"
+      let rp = realmRPId realm
+
+      -- Once per device: create a passkey and keep its public part.
+      Right credential <- register defaultOptions rp "My App" User
+          { userId = "…random 16–64 bytes…"
+          , userName = "alice"
+          , userDisplayName = "Alice"
+          }
+      saveCredential credential
+
+      -- Every login: verify a fresh signature.
+      credentials <- loadCredentials
+      authenticate defaultOptions rp credentials >>= \case
+          Right verified -> startSession (verifiedCredential verified)
+          Left failure -> print failure
+  ```
+
+  Build with `-threaded`. Storing credentials is up to your application. They contain only public data: the RP ID, the credential ID and the public key.
+
+  ### Approvals that others can check later
+
+  `authenticateChallenge` takes the challenge from you, for example a digest of the record the user approves, and also returns `AssertionEvidence`: the raw, public bytes of the signed response. Store them next to the record. Anyone holding the stored credential can check them again later, without the phone:
+
+  ```haskell
+  Right (_, evidence) <- authenticateChallenge defaultOptions rp (digest record) credentials
+  -- later, anywhere:
+  verifyEvidence credential (digest record) evidence   -- Either VerifyError VerifiedAssertion
+  ```
+
+  The challenge must be unique to what is approved. `es256KeyBytes` and `es256KeyFromBytes` encode the public key for storage.
+
+  ### Options
+
+  ```haskell
+  defaultOptions
+      { optionShowQR = myRenderer           -- draw the QR yourself (TUI, file, …)
+      , optionProgress = print              -- WaitingForPhone | PhoneNearby | ChannelEstablished
+      , optionProximityTimeout = 60_000     -- ms to wait for the phone's BLE advertisement
+      }
+  ```
+
+  ### Errors
+
+  ```haskell
+  data HasskeyError
+      = QRConfigurationFailed QRPayloadError
+      | QRDisplayFailed QRRenderError        -- e.g. the console cannot show the symbol
+      | ProximityFailed BLEScanError         -- Bluetooth off, timeout, …
+      | ChannelFailed TunnelError            -- network, TLS, Noise
+      | AuthenticatorFailed CTAPError        -- user cancelled, malformed response, …
+      | VerificationFailed VerifyError       -- wrong RP, no UV, bad signature, …
+  ```
+
+  ## RP IDs without a domain
+
+  | RP ID | When |
+  |---|---|
+  | `<app>.<uuid>.hasskey.invalid` | Default. The UUID is generated once and persisted by `loadOrCreateRealm`. Creation is atomic and safe against concurrent processes and crashes. |
+  | `hasskey.test` | Tests and demos. |
+  | `thirdPartyRPId "example.com"` | Explicit opt-in, for credentials you are entitled to use. |
+
+  `.invalid` and `.test` are reserved names (RFC 2606) that nobody can own. To share a realm between machines, copy the realm file or call `parseRealmRPId`. See [docs/relying-party-ids.md](docs/relying-party-ids.md).
+
+  ## Try it
+
+  ```sh
+  cabal run hasskey-demo -- register --rp=test
+  cabal run hasskey-demo -- authenticate --rp=test
+  ```
+
+  Drop `--rp=test` to use a local realm instead of `hasskey.test`.
+
+  ## Platform support
+
+  | | Status |
+  |---|---|
+  | Windows 11 → iPhone | Registration and authentication verified on a device |
+  | Windows 11 → Android | Implemented, not yet tested on a device |
+  | macOS, Linux, FreeBSD | Portable core; BLE scanner not yet implemented |
+  | PXP BLE data channel (L2CAP) | Not yet implemented; the WebSocket tunnel is used |
+
+  ## Installation notes
+
+  `tls` pulls in `serialise` and `cborg`, whose upper bounds predate GHC 9.14. Until Hackage revisions lift them, add this to your `cabal.project`:
+
+  ```cabal
+  allow-newer: serialise:base, cborg:base, serialise:ghc-prim, cborg:ghc-prim, serialise:time
+  ```
+
+  On Windows, building needs the Windows 10/11 SDK (C++/WinRT headers). `Setup.hs` finds it through `WindowsSdkDir` or under `Program Files (x86)\Windows Kits\10`.
+
+  ## How it works
+
+  ```
+  terminal ── QR (identity key + secret) ──────────────▶ phone camera
+  terminal ◀── BLE advertisement (proves proximity) ──── phone
+  terminal ◀══ Noise KNpsk0 over wss:// tunnel ════════▶ phone
+            CTAP2 makeCredential / getAssertion
+  terminal: verify RP ID hash, UP, UV, credential, ES256 signature
+  ```
+
+  Details are in [docs/protocol.md](docs/protocol.md).
+
+  ## Security
+
+  A successful `authenticate` proves that the private key behind a stored public key signed this login's fresh challenge, for this RP ID, after user verification on the phone. Who may register, and what a user may do, are your application's decisions. See [docs/security.md](docs/security.md) for the threat model.
+
+  hasskey has not had an independent security review yet.
+
+  ## Documentation
+
+  - [Requirements](docs/requirements.md)
+  - [Architecture](docs/architecture.md)
+  - [Protocol reference](docs/protocol.md)
+  - [RP IDs without a domain](docs/relying-party-ids.md)
+  - [Security](docs/security.md)
+  - [Testing](docs/testing.md)
+
+  ## Standards
+
+  FIDO CTAP 2.3 · FIDO Proximity Exchange Protocol 1.0 (Working Draft, 2026-07-17) · W3C WebAuthn Level 3
+
+  ## License
+
+  [Apache-2.0](LICENSE)
+description-type: markdown
+hash: 3f1528741b4421b77e91f829df3fc35db8c317ddcc0ff2d2f6ece82ad8b90af3
+homepage: ''
+latest: 1.0.0.0
+license-name: Apache-2.0
+maintainer: tokunaga@jocarium.productions
+synopsis: Phone passkeys for native Haskell programs, without a browser or a domain
+test-bench-deps:
+  QuickCheck: '>=2.19 && <2.20'
+  base: '>=4.22 && <4.23'
+  binary: '>=0.8 && <0.9'
+  bytestring: '>=0.12.2 && <0.13'
+  cborg: '>=0.2.10 && <0.3'
+  crypton: '>=2.3 && <2.4'
+  crypton-connection: '>=0.4.6 && <0.5'
+  data-default: '>=0.8 && <0.9'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.5 && <1.6'
+  qrcode-core: '>=0.9.12 && <0.10'
+  ram: '>=0.22 && <0.23'
+  text: '>=2.1.3 && <2.2'
+  time: '>=1.15 && <1.16'
+  unix: '>=2.8 && <2.9'
+  websockets: '>=0.13 && <0.14'
