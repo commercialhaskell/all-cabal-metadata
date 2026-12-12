@@ -5,15 +5,43 @@ all-versions:
 - 0.4.0.0
 - 0.5.0.0
 - 0.6.0.0
+- 0.7.0.0
 author: Rodrigo Mesquita <romes>
 basic-deps:
   base: '>=4.13 && <4.15 || >=4.16 && <5'
-  containers: '>=0.4 && <0.8'
+  containers: '>=0.4 && <0.9'
   transformers: '>=0.4 && <0.8'
 changelog: |
   # Revision history for hegg
 
-  ## Unreleased
+  ## 0.7.0.0 -- 2026-12-12
+
+  * `CostFunction`s now have access to the analysis of the node being considered
+    as well as the costs of its children:
+    ```haskell
+    type CostFunction anl l cost = anl -> l (anl, cost) -> cost
+    ```
+    Users who don't care about analysis can lift their analysis into this new
+    type using
+    ```haskell
+    Data.Equality.Extraction.costOnly
+      :: (l cost -> cost) -> CostFunction anl l cost
+    ```
+
+  * The library now exposes `Data.Equality.Graph.Dot` (when the `+vizdot` flag
+    is enabled), providing an easy way of exporting the equivalence classes
+    as a GraphViz DOT graph. The format is reminiscent of the output produced by
+    the `egglog` library.
+
+  * The library now supports a new variant of `Rewrite`: computed rewrites
+    (spelled `:=>`). This allows the user to rewrite a given pattern
+    to a right-hand-side computed by a Haskell function of the matching
+    substitution and `EGraph`.
+
+  * Add `TracingScheduler` to debug rewrite rules when doing equality saturation.
+    It will use the wrapped scheduler but log all rules matched.
+
+  * Various fixes to improve when saturation is considered to be reached
 
   ## 0.6.0.0 -- 2024-07-13
 
@@ -121,16 +149,18 @@ description: "## hegg\n\nFast equality saturation in Haskell\n\nBased on [*egg: 
   must write the \"base functor\" of `SymExpr` (i.e. use\na type parameter where the
   recursion points used to be in the original\n`SymExpr`), then instance `Traversable
   l`, `∀ a. Ord a => Ord (l a)` (we can do\nit automatically through deriving), and
-  write an `Analysis` instance for it (see\nnext section).\n\n```hs\ndata SymExpr
-  a = Const Double\n               | Symbol String\n               | a :+: a\n               |
-  a :*: a\n               | a :/: a\n               deriving (Eq, Ord, Show, Functor,
-  Foldable, Traversable)\ninfix 6 :+:\ninfix 7 :*:, :/:\n```\n\nSuggested reading
-  on defining recursive data types in their parametrized\nversion: [Introduction To
-  Recursion\nSchemes](https://blog.sumtypeofway.com/posts/introduction-to-recursion-schemes.html)\n\nIf
-  we now wanted to represent an expression, we'd write it in its\nfixed-point form\n\n```hs\ne1
-  :: Fix SymExpr\ne1 = Fix (Fix (Fix (Symbol \"x\") :*: Fix (Const 2)) :/: (Fix (Const
-  2))) -- (x*2)/2\n```\nThen, we define an `Analysis` for our `SymExpr`.\n\n### Analysis\n\nE-class
-  analysis is first described in [*egg: Fast and Extensible Equality\nSaturation*](https://arxiv.org/pdf/2004.03082.pdf)
+  write an `Analysis` instance for it (see\nnext section).\n\n```hs\n-- {-# LANGUAGE
+  DeriveFunctor #-}\n-- {-# LANGUAGE DeriveFoldable #-}\n-- {-# LANGUAGE DeriveTraversable
+  #-}\ndata SymExpr a = Const Double\n               | Symbol String\n               |
+  a :+: a\n               | a :*: a\n               | a :/: a\n               deriving
+  (Eq, Ord, Show, Functor, Foldable, Traversable)\ninfix 6 :+:\ninfix 7 :*:, :/:\n```\n\nSuggested
+  reading on defining recursive data types in their parametrized\nversion: [Introduction
+  To Recursion\nSchemes](https://blog.sumtypeofway.com/posts/introduction-to-recursion-schemes.html)\n\nIf
+  we now wanted to represent an expression, we'd write it in its\nfixed-point form\n\n```hs\n--
+  import Data.Equality.Saturation\ne1 :: Fix SymExpr\ne1 = Fix (Fix (Fix (Symbol \"x\")
+  :*: Fix (Const 2)) :/: (Fix (Const 2))) -- (x*2)/2\n```\nThen, we define an `Analysis`
+  for our `SymExpr`.\n\n### Analysis\n\nE-class analysis is first described in [*egg:
+  Fast and Extensible Equality\nSaturation*](https://arxiv.org/pdf/2004.03082.pdf)
   as a way to make equality\nsaturation more *extensible*.\n\nWith it, we can attach
   *analysis data* from a semilattice to each e-class. More\ncan be read about e-class
   analysis in the [`Data.Equality.Analsysis`]() module and\nin the paper.\n\nWe can
@@ -138,34 +168,36 @@ description: "## hegg\n\nFast equality saturation in Haskell\n\nBased on [*egg: 
   instance.\n\nAn `Analysis` is defined over a `domain` and a `language`. To define
   constant\nfolding, we'll say the domain is `Maybe Double` to attach a value of that
   type to\neach e-class, where `Nothing` indicates the e-class does not currently
-  have a\nconstant value and `Just i` means the e-class has constant value `i`.\n\n```hs\ninstance
-  Analysis (Maybe Double) SymExpr\n  makeA = ...\n  joinA = ...\n  modifyA = ...\n```\n\nLet's
-  now understand and implement the three methods of the analysis instance we want.\n\n`makeA`
-  is called when a new e-node is added to a new e-class, and constructs\nfor the new
-  e-class a new value of the domain to be associated with it, always\nby accessing
-  the associated data of the node's children data.  Its type is `l\ndomain -> domain`,
-  so note that the e-node's children associated data is\ndirectly available in place
-  of the actual children.\n\nWe want to associate constant data to the e-class, so
-  we must find if the\ne-node has a constant value or otherwise return `Nothing`:\n\n```hs\nmakeA
-  :: SymExpr (Maybe Double) -> Maybe Double\nmakeA = \\case\n  Const x -> Just x\n
-  \ Symbol _ -> Nothing\n  x :+: y -> (+) <$> x <*> y\n  x :*: y -> (*) <$> x <*>
-  y\n  x :/: y -> (/) <$> x <*> y\n```\n \n`joinA` is called when e-classes c1 c2
-  are being merged into c. In this case, we\nmust join the e-class data from both
-  classes to form the e-class data to be\nassociated with new e-class c. Its type
-  is `domain -> domain -> domain`.  In our\ncase, to merge `Just _` with `Nothing`
-  we simply take the `Just`, and if we\nmerge two e-classes with a constant value
-  (that is, both are `Just`), then the\nconstant value is the same (or something went
-  very wrong) and we just keep it.\n\n```hs\njoinA :: Maybe Double -> Maybe Double
-  -> Maybe Double\njoinA Nothing (Just x) = Just x\njoinA (Just x) Nothing = Just
-  x\njoinA Nothing Nothing  = Nothing\njoinA (Just x) (Just y) = if x == y then Just
-  x else error \"ouch, that shouldn't have happened\"\n```\n\nFinally, `modifyA` describes
-  how an e-class should (optionally) be modified\naccording to the e-class data and
-  what new language expressions are to be added\nto the e-class also w.r.t. the e-class
-  data.\nIts type is `ClassId -> EGraph domain l -> EGraph domain l`, where the first
-  argument\nis the id of the class to modify (the class which prompted the modification),\nand
-  then receives and returns an e-graph, in which the e-class has been\nmodified.  For
-  our example, if the e-class has a constant value associated to\nit, we want to create
-  a new e-class with that constant value and merge it to\nthis e-class.\n\n```hs\n--
+  have a\nconstant value and `Just i` means the e-class has constant value `i`.\n\n```hs\n--
+  {-# LANGUAGE MultiParamTypeClasses #-}\n-- import Data.Equality.Analysis\n\ninstance
+  Analysis (Maybe Double) SymExpr where\n  makeA = ...\n  joinA = ...\n  modifyA =
+  ...\n```\n\nLet's now understand and implement the three methods of the analysis
+  instance we want.\n\n`makeA` is called when a new e-node is added to a new e-class,
+  and constructs\nfor the new e-class a new value of the domain to be associated with
+  it, always\nby accessing the associated data of the node's children data.  Its type
+  is `l\ndomain -> domain`, so note that the e-node's children associated data is\ndirectly
+  available in place of the actual children.\n\nWe want to associate constant data
+  to the e-class, so we must find if the\ne-node has a constant value or otherwise
+  return `Nothing`:\n\n```hs\n-- {-# LANGUAGE LambdaCase #-}\nmakeA :: SymExpr (Maybe
+  Double) -> Maybe Double\nmakeA = \\case\n  Const x -> Just x\n  Symbol _ -> Nothing\n
+  \ x :+: y -> (+) <$> x <*> y\n  x :*: y -> (*) <$> x <*> y\n  x :/: y -> (/) <$>
+  x <*> y\n```\n \n`joinA` is called when e-classes c1 c2 are being merged into c.
+  In this case, we\nmust join the e-class data from both classes to form the e-class
+  data to be\nassociated with new e-class c. Its type is `domain -> domain -> domain`.
+  \ In our\ncase, to merge `Just _` with `Nothing` we simply take the `Just`, and
+  if we\nmerge two e-classes with a constant value (that is, both are `Just`), then
+  the\nconstant value is the same (or something went very wrong) and we just keep
+  it.\n\n```hs\njoinA :: Maybe Double -> Maybe Double -> Maybe Double\njoinA Nothing
+  (Just x) = Just x\njoinA (Just x) Nothing = Just x\njoinA Nothing Nothing  = Nothing\njoinA
+  (Just x) (Just y) = if x == y then Just x else error \"ouch, that shouldn't have
+  happened\"\n```\n\nFinally, `modifyA` describes how an e-class should (optionally)
+  be modified\naccording to the e-class data and what new language expressions are
+  to be added\nto the e-class also w.r.t. the e-class data.\nIts type is `ClassId
+  -> EGraph domain l -> EGraph domain l`, where the first argument\nis the id of the
+  class to modify (the class which prompted the modification),\nand then receives
+  and returns an e-graph, in which the e-class has been\nmodified.  For our example,
+  if the e-class has a constant value associated to\nit, we want to create a new e-class
+  with that constant value and merge it to\nthis e-class.\n\n```hs\n-- import Data.Equality.Graph\n--
   import Data.Equality.Graph.Lens ((^.), _class, _data)\nmodifyA :: ClassId -> EGraph
   (Maybe Double) SymExpr -> EGraph (Maybe Double) SymExpr\nmodifyA c egr\n    = case
   egr ^._class c._data of\n        Nothing -> egr\n        Just i ->\n          let
@@ -185,7 +217,7 @@ description: "## hegg\n\nFast equality saturation in Haskell\n\nBased on [*egg: 
   = ()\n  joinA _ _ = ()\n```\n\n### Equality saturation\n\nEquality saturation is
   defined as the function\n```hs\nequalitySaturation :: forall l. Language l\n                   =>
   Fix l             -- ^ Expression to run equality saturation on\n                   ->
-  [Rewrite l]       -- ^ List of rewrite rules\n                   -> CostFunction
+  [Rewrite anl l]    -- ^ List of rewrite rules\n                   -> CostFunction
   l    -- ^ Cost function to extract the best equivalent representation\n                   ->
   (Fix l, EGraph l) -- ^ Best equivalent expression and resulting e-graph\n```\n\nTo
   recap, our goal is to reach `x` starting from `(x*2)/2` by means of equality\nsaturation.\n\nWe
@@ -214,32 +246,37 @@ description: "## hegg\n\nFast equality saturation in Haskell\n\nBased on [*egg: 
   helper function `pat` and using\n`OverloadedStrings` for the variables, where `pat`
   is just a synonym for\n`NonVariablePattern` and a string literal `\"abc\"` is turned
   into a `Pattern`\nconstructed with `VariablePattern`.\n\nWe can then write the following
-  very specific set of rewrite rules to simplify\nour simple symbolic expressions.\n```hs\nrewrites
-  :: [Rewrite SymExpr]\nrewrites =\n  [ pat (pat (\"a\" :*: \"b\") :/: \"c\") := pat
-  (\"a\" :*: pat (\"b\" :/: \"c\"))\n  , pat (\"x\" :/: \"x\")               := pat
-  (Const 1)\n  , pat (\"x\" :*: (pat (Const 1)))   := \"x\"\n  ]\n```\n### Equality
-  saturation, again\n\nWe can now run equality saturation on our expression!\n\n```hs\nlet
-  expr = fst (equalitySaturation e1 rewrites cost)\n```\nAnd upon printing we'd see
-  `expr = Symbol \"x\"`!\n\nIf we had instead `e2 = Fix (Fix (Fix (Symbol \"x\") :/:
-  Fix (Symbol \"x\")) :+:\n(Fix (Const 3))) -- (x/x)+3`, we'd get `expr = Const 4`
-  because of our rewrite\nrules put together with our constant folding!\n\nThis was
-  a first introduction which skipped over some details but that tried to\nwalk through
-  fundamental concepts for using e-graphs and equality saturation\nwith this library.\n\nThe
-  final code for this tutorial is available under `test/SimpleSym.hs`\n\nA more complicated
-  symbolic rewrite system which simplifies some derivatives and\nintegrals was written
-  for the testsuite. It can be found at `test/Sym.hs`.\n\nThis library could also
-  be used not only for equality-saturation but also for\nthe equality-graphs and other
-  equality-things (such as e-matching) available.\nFor example, using just the e-graphs
-  from `Data.Equality.Graph` to improve GHC's\npattern match checker (https://gitlab.haskell.org/ghc/ghc/-/issues/19272).\n\n##
-  Profiling\n\nNotes on profiling for development.\n\nFor producing the info table,
-  ghc-options must include `-finfo-table-map\n-fdistinct-constructor-tables`\n\n```\ncabal
+  very specific set of rewrite rules to simplify\nour simple symbolic expressions.\n```hs\n--
+  import Data.Equality.Matching\nrewrites :: [Rewrite anl SymExpr]\nrewrites =\n  [
+  pat (pat (\"a\" :*: \"b\") :/: \"c\") := pat (\"a\" :*: pat (\"b\" :/: \"c\"))\n
+  \ , pat (\"x\" :/: \"x\")               := pat (Const 1)\n  , pat (\"x\" :*: (pat
+  (Const 1)))   := \"x\"\n  ]\n```\n### Equality saturation, again\n\nWe can now run
+  equality saturation on our expression!\n\n```hs\n{-# LANGUAGE TypeApplications #-}\nlet
+  expr = fst (equalitySaturation @(Maybe Double) e1 rewrites cost)\n```\nAnd upon
+  printing we'd see `expr = Symbol \"x\"`!\n\nIf we had instead `e2 = Fix (Fix (Fix
+  (Symbol \"x\") :/: Fix (Symbol \"x\")) :+:\n(Fix (Const 3))) -- (x/x)+3`, we'd get
+  `expr = Const 4` because of our rewrite\nrules put together with our constant folding!\n\nThis
+  was a first introduction which skipped over some details but that tried to\nwalk
+  through fundamental concepts for using e-graphs and equality saturation\nwith this
+  library.\n\nThe final code for this tutorial is available under `test/SimpleSym.hs`\n\nA
+  more complicated symbolic rewrite system which simplifies some derivatives and\nintegrals
+  was written for the testsuite. It can be found at `test/Sym.hs`.\n\nThis library
+  could also be used not only for equality-saturation but also for\nthe equality-graphs
+  and other equality-things (such as e-matching) available.\nFor example, using just
+  the e-graphs from `Data.Equality.Graph` to improve GHC's\npattern match checker
+  (https://gitlab.haskell.org/ghc/ghc/-/issues/19272).\n\n## Debugging Rewrite Rules\n\nTo
+  debug rewrite rules when doing equality saturation, wrap the `Scheduler`\nwith `TracingScheduler`.
+  The tracing scheduler will use the underlying\nscheduler but log all the rules matched
+  beforehand. Seeing all the rules which\nfire makes it easy to debug the set of rewrite
+  rules, especially when it loops.\n\n## Profiling\n\nNotes on profiling for development.\n\nFor
+  producing the info table, ghc-options must include `-finfo-table-map\n-fdistinct-constructor-tables`\n\n```\ncabal
   run --enable-profiling hegg-test -- +RTS -p -s -hi -l-agu\nghc-prof-flamegraph hegg-test.prof\neventlog2html
   hegg-test.eventlog\nopen hegg-test.svg\nopen hegg-test.eventlog.html\n```\n\n##
   Coverage\n\n```\ncabal test hegg-test --enable-coverage --enable-library-coverage\n```\n\n"
 description-type: markdown
-hash: 7bc8f34d095d7db65890506ffcc59c9b1bc28aa16cfba55b15544e6d5d4e4787
+hash: 27d4c060ffe5866bc8bd7555721d2a41aeaf6dcc28a9f7dd5006420243ff166b
 homepage: https://github.com/alt-romes/hegg
-latest: 0.6.0.0
+latest: 0.7.0.0
 license-name: BSD-3-Clause
 maintainer: Rodrigo Mesquita <rodrigo.m.mesquita@gmail.com>
 synopsis: Fast equality saturation in Haskell
@@ -248,7 +285,7 @@ test-bench-deps:
   containers: '>=0'
   deepseq: '>=1.4 && <1.6'
   hegg: '>=0'
-  tasty: '>=1.4 && <1.5'
-  tasty-bench: '>=0.2 && <0.4'
+  tasty: '>=1.4 && <1.6'
+  tasty-bench: '>=0.2 && <0.6'
   tasty-hunit: '>=0.10 && <0.11'
-  tasty-quickcheck: '>=0.10 && <0.11'
+  tasty-quickcheck: '>=0.10 && <0.12'
