@@ -1,5 +1,6 @@
 all-versions:
 - 1.0.0.0
+- 1.1.0.0
 author: tokunaga
 basic-deps:
   base: '>=4.22 && <4.23'
@@ -19,6 +20,65 @@ basic-deps:
   websockets: '>=0.13 && <0.14'
 changelog: |
   # Changelog
+
+  ## 1.1.0.0 — 2026-12-12
+
+  - **Breaking:** `verifiedUserId` is renamed `unauthenticatedUserId`. The
+    user handle in an assertion is not covered by the signature; the old
+    name claimed a verification that never happened. Migration: rename
+    the accessor; decide who signed in from `verifiedCredential`, never
+    from the claimed handle.
+  - **Breaking:** `StoredCredential` gains a `storedUserId :: Maybe
+    ByteString` field. `register` records the user handle the credential
+    was created for, so a credential can be matched back to its account;
+    an assertion claiming a different handle is refused
+    (`UnexpectedUserId`). Migration: when reconstructing a stored
+    credential, supply the handle if you kept it, else `Nothing` (the
+    claimed handle is then reported unchecked, as before).
+  - **Breaking:** only the `Hasskey` module is public. `Hasskey.CTAP`,
+    `Hasskey.PXP.*`, `Hasskey.WebAuthn` and `Hasskey.Realm` are internal;
+    the facade now re-exports what callers legitimately need
+    (`RealmError`, `mkLocalRealm`, `newLocalRealm`, `realmApplication`,
+    `realmUUID`, `QRSession`, `qrSessionUri`, and the error types inside
+    `HasskeyError`). Migration: import everything from `Hasskey`.
+  - Security review hardening. **Breaking:** `thirdPartyRPId` now returns
+    `Either RealmError RPId` and validates the name as a domain name,
+    refusing whitespace, quotes, backslashes, control characters, overlong
+    names and `*.hasskey.invalid` / `hasskey.test` impersonation. New error
+    constructors were added to `HasskeyError`, `VerifyError`, `CTAPError`,
+    `TunnelError` and `RealmError`.
+  - Ceremony inputs are validated before any QR code is shown: proximity
+    timeout 1 ms..10 min, user ID 1..64 bytes, caller challenge at least
+    16 bytes, and at least one candidate credential for the RP ID.
+    `verifyEvidence` also refuses challenges under 16 bytes.
+  - Bounded input everywhere: WebSocket frame/message limits (256 KiB),
+    HTTP upgrade capture (16 KiB), CTAP responses (64 KiB, definite-length
+    CBOR only, at most 32 nesting levels, no duplicate map keys), realm
+    file reads (4 KiB), demo credential reads (8 KiB), and the Linux BLE
+    device cache (256 devices, eviction, `InterfacesRemoved`).
+  - The whole CTAP exchange (including at most 100 update messages) and
+    shutdown now have deadlines; concurrent exchanges on one tunnel are
+    serialized so Noise counters cannot be reused. Noise padding is
+    verified strictly (multiple of 32, padding length under 32, zero
+    padding bytes).
+  - Registration requires attestation format `none` and a credential ID of
+    1..1023 bytes; an assertion descriptor type, when present, must be
+    `public-key`. Client data JSON-escapes the RP ID.
+  - Linux BLE bridge: fixed a `GVariant` leak in the `PropertiesChanged`
+    path, strict device-address parsing, and empty service data no longer
+    reaches `memcpy`.
+  - The demo refuses to overwrite a stored credential.
+  - Documentation now states plainly that the claimed user handle is
+    unauthenticated, registration is not proof of possession, the QR URI
+    is a bearer secret obtainable from the public API, BLE proximity can
+    be relayed, strict DER does not impose low-s, and the tunnel domain is
+    derived from advertisement data.
+  - Linux BLE scanner: BlueZ over D-Bus (GIO), same C ABI as the Windows
+    bridge. Not yet verified on a real device. Building on Linux needs the
+    `gio-2.0` development files.
+  - Fixed a build failure on non-Windows platforms: `Word32`/`Word8` were
+    imported only under `mingw32_HOST_OS` but used unconditionally in
+    `BLEScanError`, so the package did not compile on Linux or macOS.
 
   ## 1.0.0.0 — 2026-12-10
 
@@ -56,9 +116,9 @@ description: |
 
   - **Works with the passkeys people already have.** iCloud Keychain and Google Password Manager, through the standard FIDO hybrid flow (PXP). No companion app.
   - **No infrastructure to run.** No authentication server, no local web server, no domain to buy. RP IDs like `myapp.<uuid>.hasskey.invalid` are unique without DNS.
-  - **Verified in Haskell.** RP ID hash, user presence, user verification, credential ID and the ES256 signature are checked by the library. A success value cannot be built without passing them.
-  - **End-to-end encrypted.** BLE proximity proof, then `Noise_KNpsk0_P256_AESGCM_SHA256` over the standard tunnel service, which only relays ciphertext.
-  - **Fails closed.** Every failure is a typed error; nothing is skipped on timeouts, network errors or odd responses.
+  - **Verified in Haskell.** RP ID hash, user presence, user verification, credential ID and the ES256 signature are checked by the library. A success value cannot be built without passing them. (One exception to know: `unauthenticatedUserId` is the user handle the phone claimed, which is not covered by the signature — never use it to decide who signed in.)
+  - **End-to-end encrypted.** BLE proximity check (relayable, like all BLE proximity), then `Noise_KNpsk0_P256_AESGCM_SHA256` over the standard tunnel service, which only relays ciphertext.
+  - **Fails closed.** Every failure is a typed error; nothing is skipped on timeouts, network errors or odd responses. Inputs are size-bounded at every layer, ceremony inputs are validated before the QR code is shown, and every tunnel step has a deadline.
   - **Protocol logic in Haskell.** Native code is limited to reading BLE advertisements from the OS. Cryptography comes from `crypton`.
 
   ## Quick start
@@ -98,7 +158,7 @@ description: |
   verifyEvidence credential (digest record) evidence   -- Either VerifyError VerifiedAssertion
   ```
 
-  The challenge must be unique to what is approved. `es256KeyBytes` and `es256KeyFromBytes` encode the public key for storage.
+  The challenge must be at least 16 bytes (enforced) and unique to what is approved (your responsibility; a reused challenge allows replay). `es256KeyBytes` and `es256KeyFromBytes` encode the public key for storage.
 
   ### Options
 
@@ -106,7 +166,7 @@ description: |
   defaultOptions
       { optionShowQR = myRenderer           -- draw the QR yourself (TUI, file, …)
       , optionProgress = print              -- WaitingForPhone | PhoneNearby | ChannelEstablished
-      , optionProximityTimeout = 60_000     -- ms to wait for the phone's BLE advertisement
+      , optionProximityTimeout = 60_000     -- ms to wait for the phone's BLE advertisement (1..600000)
       }
   ```
 
@@ -128,7 +188,7 @@ description: |
   |---|---|
   | `<app>.<uuid>.hasskey.invalid` | Default. The UUID is generated once and persisted by `loadOrCreateRealm`. Creation is atomic and safe against concurrent processes and crashes. |
   | `hasskey.test` | Tests and demos. |
-  | `thirdPartyRPId "example.com"` | Explicit opt-in, for credentials you are entitled to use. |
+  | `thirdPartyRPId "example.com"` | Explicit opt-in, for credentials you are entitled to use. Returns `Either RealmError RPId`; the name is validated as a domain name and `*.hasskey.invalid` / `hasskey.test` impersonation is refused. |
 
   `.invalid` and `.test` are reserved names (RFC 2606) that nobody can own. To share a realm between machines, copy the realm file or call `parseRealmRPId`. See [docs/relying-party-ids.md](docs/relying-party-ids.md).
 
@@ -147,7 +207,8 @@ description: |
   |---|---|
   | Windows 11 → iPhone | Registration and authentication verified on a device |
   | Windows 11 → Android | Implemented, not yet tested on a device |
-  | macOS, Linux, FreeBSD | Portable core; BLE scanner not yet implemented |
+  | Linux (BlueZ) → iPhone / Android | BLE scanner implemented; not yet tested on a device |
+  | macOS, FreeBSD | Portable core; BLE scanner not yet implemented |
   | PXP BLE data channel (L2CAP) | Not yet implemented; the WebSocket tunnel is used |
 
   ## Installation notes
@@ -158,13 +219,13 @@ description: |
   allow-newer: serialise:base, cborg:base, serialise:ghc-prim, cborg:ghc-prim, serialise:time
   ```
 
-  On Windows, building needs the Windows 10/11 SDK (C++/WinRT headers). `Setup.hs` finds it through `WindowsSdkDir` or under `Program Files (x86)\Windows Kits\10`.
+  On Windows, building needs the Windows 10/11 SDK (C++/WinRT headers). `Setup.hs` finds it through `WindowsSdkDir` or under `Program Files (x86)\Windows Kits\10`. On Linux, building needs the `gio-2.0` development files (e.g. `libglib2.0-dev` on Debian/Ubuntu), and scanning needs BlueZ running with a powered adapter.
 
   ## How it works
 
   ```
   terminal ── QR (identity key + secret) ──────────────▶ phone camera
-  terminal ◀── BLE advertisement (proves proximity) ──── phone
+  terminal ◀── BLE advertisement (proximity check) ─── phone
   terminal ◀══ Noise KNpsk0 over wss:// tunnel ════════▶ phone
             CTAP2 makeCredential / getAssertion
   terminal: verify RP ID hash, UP, UV, credential, ES256 signature
@@ -174,7 +235,7 @@ description: |
 
   ## Security
 
-  A successful `authenticate` proves that the private key behind a stored public key signed this login's fresh challenge, for this RP ID, after user verification on the phone. Who may register, and what a user may do, are your application's decisions. See [docs/security.md](docs/security.md) for the threat model.
+  A successful `authenticate` proves that the private key behind a stored public key signed this login's fresh challenge, for this RP ID, after user verification on the phone. Registration proves less: whoever scans the QR code registers their phone, nothing in the response is signed by the new key, and no attestation is verified — so who may register is your application's decision, and a credential should be activated only after a successful assertion. The QR code itself is a bearer secret: show it only to the intended user, and mind that the default renderer writes it to stdout, which may be logged. BLE proximity can be relayed and is not proof the phone is in the room. See [docs/security.md](docs/security.md) for the threat model.
 
   hasskey has not had an independent security review yet.
 
@@ -195,9 +256,9 @@ description: |
 
   [Apache-2.0](LICENSE)
 description-type: markdown
-hash: 3f1528741b4421b77e91f829df3fc35db8c317ddcc0ff2d2f6ece82ad8b90af3
+hash: 0cc88c685fd37f20b11c2046762a024172a55bc61972da425713b9ad14727bc6
 homepage: ''
-latest: 1.0.0.0
+latest: 1.1.0.0
 license-name: Apache-2.0
 maintainer: tokunaga@jocarium.productions
 synopsis: Phone passkeys for native Haskell programs, without a browser or a domain
