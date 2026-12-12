@@ -27,6 +27,7 @@ all-versions:
 - 0.25.1.0
 - 0.26.0.0
 - 0.27.0.0
+- 0.28.0.0
 author: Nadeem Bitar
 basic-deps:
   aeson: '>=2.2.2 && <2.3'
@@ -50,7 +51,7 @@ basic-deps:
   hs-opentelemetry-semantic-conventions: '>=1.40 && <2'
   keiki: '>=0.9 && <0.10'
   keiki-codec-json: '>=0.9 && <0.10'
-  keiro-core: ^>=0.27.0.0
+  keiro-core: ^>=0.28.0.0
   kiroku-store: ^>=0.13.0.1
   lens: '>=5.2 && <5.4'
   mmzk-typeid: '>=0.7 && <0.8'
@@ -73,6 +74,199 @@ changelog: |
   the [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
   ## [Unreleased]
+
+  ## 0.28.0.0 — 2026-12-12
+
+  ### Breaking Changes
+
+  - Construct abstract read models with checked blueprints and use catalog
+    registration and group rebuilds. Raw read-model fields, unmanaged
+    registration, and singleton rebuild APIs have been removed:
+    - `Keiro.ReadModel`: `ReadModel` is exported without its constructor and
+      fields (`name`, `tableName`, `schema`, `subscriptionName`, `version`,
+      `shapeHash`, `defaultConsistency`, `strongScope`, `query`) and no longer
+      derives `Generic`. Build one from a `ReadModelBlueprint` with
+      `immediateReadModel`, `headWaitingReadModel` or `positionWaitingReadModel`.
+      Read it with `readModelBlueprint`, `readModelName`, `readModelVersion`,
+      `readModelShapeHash`, `readModelCursorAuthority`,
+      `readModelDefaultFreshness` and `qualifiedTableName`.
+    - `Keiro.ReadModel`: `ConsistencyMode (..)` (`Strong`, `Eventual`,
+      `PositionWait`) is replaced by `QueryFreshness` (`WaitForHead`,
+      `Immediate`, `WaitForPosition`); `StrongScope (..)` (`EntireLog`,
+      `CategoryHead`) by `HeadScope` (`EntireVisibleLog`,
+      `CategoryVisibleHead`); `defaultStrongWaitOptions` by
+      `defaultHeadWaitOptions`; `runQueryWith` by `runQueryWithFreshness`. A
+      `PositionWait` without a target ran immediately; `WaitForPosition` without
+      a target fails with `ReadModelMissingPosition`, so use `Immediate`.
+    - `Keiro.ReadModel.Schema`, and its re-export from `Keiro.ReadModel`:
+      `registerReadModel` is replaced by `registerProjectionCatalog` in
+      `Keiro.ReadModel.Rebuild`. `markRebuilding`, `markLive`, `markAbandoned`
+      and `transitionReadModelTx` have no replacement; the catalog group
+      lifecycle sets read-model status.
+    - `Keiro.ReadModel.Rebuild`: `startRebuild` is replaced by
+      `beginGroupRebuild`, `finishRebuild` by `finishGroupRebuild`, and
+      `abandonRebuild` by `abandonGroupRebuild`. `rebuild`, `promote` and
+      `RebuildError (..)` (`RebuildProducedNoApplies`) have no replacement.
+    - `Keiro.Projection.Catalog`, and its re-export from `Keiro`:
+      `UnmanagedReadModel`, `unmanagedReadModel` and `getUnmanagedReadModel`
+      have no replacement; declare the model in a projection catalog.
+    - `ReadModelError` gains the constructor `ReadModelRetiredRegistration`. A
+      query of a model whose registry row `registerReadModel` wrote (rebuild
+      group `$legacy-read-model:<name>`) fails with it, and
+      `registerProjectionCatalog` refuses that row. Adopt such rows under the
+      catalog with 0.27.0.0 before upgrading; `keiro-ops preflight stored-data`
+      lists them.
+  - Construct abstract workflow identities with `mkWorkflowName`,
+    `mkWorkflowDefinitionName`, and `mkWorkflowId`. Use the text accessors when
+    reading the identity for display or persistence:
+    - `Keiro.Workflow` and `Keiro.Workflow.Types` export `WorkflowName` and
+      `WorkflowId` without constructors. The constructors `WorkflowName` and
+      `WorkflowId` are replaced by `mkWorkflowName`, `mkWorkflowDefinitionName`,
+      `mkWorkflowId` and `mkWorkflowIdentity`. `unWorkflowName :: WorkflowName ->
+      Text` and `unWorkflowId :: WorkflowId -> Text` are functions instead of
+      record fields, and neither type derives `Generic`.
+    - `WorkflowIdentityError` gains the constructor `WorkflowNameReserved`,
+      which `mkWorkflowDefinitionName` returns for `$all`.
+  - Removed the module `Keiro.Workflow.Awakeable.Compatibility`
+    (`generation0AwakeableId`, `preUtf8Generation0AwakeableId`); no
+    replacement. Fresh awakeable ids are random and journaled.
+  - `Keiro.DeterministicId`: removed `legacySeedBytes`,
+    `seedMovedAcrossEncodings` and `deterministicIdProbes`; no replacement.
+    `identitySeedBytes` is the only seed encoding.
+  - `Keiro.ProcessManager`: removed `deterministicCommandIdProbes` (use
+    `deterministicCommandId`), and `legacyDeterministicCommandId` and
+    `firstExistingEventId` (no replacement; `eventAlreadyIn` checks one id).
+  - `Keiro.ProcessManager.dispatchDeduplicatedCommand` checks one event id. Its
+    third argument changes from `NonEmpty EventId` to `EventId`: the type was
+    `RunCommandOptions -> StreamName -> NonEmpty EventId -> (EventId -> result)
+    -> (CommandError -> result) -> (value -> result) -> Eff es (Either
+    CommandError value) -> Eff es result` and is now the same with `EventId` in
+    place of `NonEmpty EventId`.
+  - `Keiro.Workflow.Sleep`: removed `matchSleepTimerGeneration`; no replacement,
+    because a sleep payload records its generation. `parseSleepPayload` changes
+    from `Value -> Maybe (Text, Maybe Int)` to
+    `Value -> Either Text (Maybe (Text, Int))`: `Right Nothing` for another
+    timer kind, `Left` for a workflow sleep with a missing `gen` or a malformed
+    field.
+  - `Keiro.Telemetry`: removed `keiroProjectionLagName` (`keiro.projection.lag`);
+    use `keiroProjectionGlobalPositionDistanceName`
+    (`keiro.projection.global_position_distance`). The `keiro.projection.lag`
+    gauge is no longer recorded. `KeiroMetrics` loses the field `projectionLag`
+    and gains `workflowParked` and `timerFireErrors`; add these to record
+    literals.
+  - The six outbox finalize functions take an `OutboxClaim` (a list of them for the
+    batch forms) instead of an `OutboxId`: `markOutboxSent`, `markOutboxSentBatch`,
+    `markOutboxSentBatchTx`, `markOutboxRejectedTx`, `markOutboxFailedTx` and
+    `markOutboxSkippedTx`. Build the claim with `outboxClaim row` from the row
+    `claimOutboxBatch` returned. Code that publishes through `publishClaimedOutbox`
+    is unaffected.
+  - Code constructing `OutboxRow` must supply the new `enqueueSeq :: EnqueueSeq` field after `outboxId`.
+  - Dispatch uses the current UTF-8 positional manager, target-keyed router,
+    and reaction IDs. First-time named awakeable allocations use random IDs in
+    every generation.
+    Finish or migrate work that relies on the retired dispatch IDs or
+    deterministic awakeable adoption using 0.27.0.0.
+  - Workflow sleep payloads require an arming generation. Parent-journal child
+    results require a result envelope. Drain or migrate work written with older
+    payloads before upgrading.
+  - Use `enqueueProducerEventTx` or `freshIntegrationEvent` in place of
+    `mintIntegrationEvent` (removed from `Keiro.Outbox`). Use
+    `recordProjectionGlobalPositionDistance` in place of `recordProjectionLag`
+    (removed from `Keiro.Projection` and `Keiro.Telemetry`, each module's own
+    `recordProjectionGlobalPositionDistance` taking the same arguments).
+  - Stored workflow rows are read by their exact text. A row whose name or id is
+    empty, contains `:`, or whose id ends in `#` and digits is parked: set
+    `suspended` with `last_error` `parked: <reason>` and not run. `ResumeSummary`
+    gains `parked`, `JournalAppendOutcome` gains `JournalRefusedParked`, and
+    `ResumeLogEvent` gains `ResumeWorkflowParked`; add these to exhaustive matches
+    and record literals.
+  - A synchronous exception thrown by a timer fire action is caught per timer:
+    the row keeps `Firing` with the exception in `last_error`, and the drain
+    continues. An `Error e` effect thrown by a fire action and handled outside the
+    worker no longer reaches that handler.
+  - `ReadLegacyProvenance` is renamed `ReadPositionalProvenance`. The stored
+    family string `legacy-positional-v1` is unchanged.
+  - At most one live workflow identity may name a journal stream
+    `wf:<name>-<id>`. A start that 0.27.0.0 accepted is now refused with the new
+    `WorkflowError` constructor `WorkflowStreamShared name id stream` while
+    another identity holds the same stream, and writes nothing; use a different
+    id. A child start refused this way fails its parent within the crash budget.
+  - Migration `0035` stops every active member of a stream already shared,
+    including the member that was replaying its own steps correctly. It is
+    suspended with `last_error` naming the stream and is never resumed; cancel it
+    with `keiro-ops wf cancel`. There is no un-park command.
+  - `WorkflowInstanceRow` and `WorkflowGcCandidate` gain `streamShare :: Int16`,
+    and `ResurrectOutcome` gains `WorkflowSharesJournalStream`; add these to
+    record literals and exhaustive matches. The instance JSON view adds
+    `stream_share`.
+
+  ### New Features
+
+  - `OutboxClaim {outboxId, attempt}` and `outboxClaim`, exported from
+    `Keiro.Outbox.Schema` and `Keiro.Outbox`.
+  - `EnqueueSeq (..)`, the type of the new `OutboxRow` field `enqueueSeq`,
+    exported from `Keiro.Outbox.Types` and `Keiro.Outbox`.
+  - `Keiro.Outbox.listOutboxPage` over `OutboxPage` and `Keiro.Inbox.listInboxPage`
+    over `InboxPage` (each also exported from its `.Schema` module) read one page
+    of at most `limit` rows in `enqueue_seq` or `dedupe_key` order, continued
+    with `after`. The outbox status filter is a literal in the statement text, so
+    a non-terminal status can use a partial index (query plans in
+    `keiro/bench/results/outbox-finalize-fence-v1/`). `listOutbox` and
+    `listInbox` remain for tests.
+  - The new module `Keiro.StoredDataPreflight` exports `StoredDataFinding (..)`,
+    `StoredDataReport (..)`, `runStoredDataPreflight`, `reportBlocks` and
+    `undetectableCategories`.
+  - `Keiro.StoredDataPreflight.runStoredDataPreflight` counts and samples stored
+    data 0.28 parks, dead-letters or refuses, using only columns present at
+    migration 0033.
+  - `Keiro.Workflow.Instance.lookupStoredWorkflow` finds a row by its stored text
+    and reports its identity problem in the new record `StoredWorkflow (..)`.
+    `cancelParkedWorkflow` cancels a parked workflow and settles its timers,
+    awakeables and child link without writing its journal stream.
+  - `Keiro.Workflow.workflowStreamSharedFromStoreError` recognizes the store
+    error of a refused start.
+  - `runStoredDataPreflight` reports `shared-workflow-journal-stream-active`
+    (blocking) and `shared-workflow-journal-stream-terminal`.
+  - `Keiro.Workflow.Types` exports `StoredIdentityProblem`,
+    `storedIdentityProblem` and `renderStoredIdentityProblem`.
+  - `Keiro.Workflow` and `Keiro.Workflow.Types` export
+    `mkWorkflowDefinitionName :: Text -> Either WorkflowIdentityError WorkflowName`,
+    which admits the `-` and `#` of published declaration names, and
+    `mkWorkflowIdentity :: Text -> Text -> Either WorkflowIdentityError
+    (WorkflowName, WorkflowId)`, which checks a pair of new coordinates.
+  - `Keiro.ReadModel` exports `readModelBlueprint :: ReadModel q r ->
+    ReadModelBlueprint q r`, `readModelName :: ReadModel q r -> Text`,
+    `readModelVersion :: ReadModel q r -> Int` and
+    `readModelShapeHash :: ReadModel q r -> Text`; `Keiro.Projection.Catalog`
+    re-exports the last three.
+  - New counters `keiro.workflow.parked` and `keiro.timer.fire.errors`, with
+    `keiroWorkflowParkedName`, `keiroTimerFireErrorsName`,
+    `recordWorkflowParked` and `recordTimerFireErrors` in `Keiro.Telemetry`.
+  - `Keiro.Timer.Schema.recordTimerFireError :: (Store :> es) => TimerId -> Text ->
+    Eff es Bool` records a fire action's exception on the timer row.
+
+  ### Bug Fixes
+
+  - A publisher whose outbox row was reclaimed and claimed again can no longer
+    mark the new claim sent, failed, dead, rejected or skipped: every finalization
+    matches the claim's `attempt_count` (BUG-5). `markOutboxFailedTx` no longer
+    reads the row before writing it.
+  - A stored identity 0.28 refuses no longer stops the resume pass behind it,
+    is no longer skipped forever by collection, and no longer makes a signal,
+    child completion or cancellation throw (F17).
+  - A throwing timer fire action no longer stops the drain (F18).
+  - Two workflow identities that split one string at different hyphens, such as
+    `order-fulfillment`/`x` and `order`/`fulfillment-x`, no longer share a
+    journal stream: the second no longer replays the first's step results, and
+    collecting one no longer deletes the stream the other uses (BUG-25).
+  - A workflow sleep without a generation is dead-lettered with its reason; a
+    sleep owned by a terminal workflow is cancelled before its payload is read
+    (F20).
+  - `Keiro.Workflow.Recording` decides a fresh patch from the recorded patch set,
+    as the runtime does. A test that preloads ordinary steps must also preload
+    `patchSetStepName` with the set the first run recorded, or a fresh `patch`
+    decides `False`.
+  - IR-71. Ordered outbox groups enqueued in one transaction now reach a serial publisher in enqueue order across claim batches.
 
   ## 0.27.0.0 — 2026-12-05
 
@@ -1461,9 +1655,9 @@ description: |
 
   BSD-3-Clause.
 description-type: markdown
-hash: 4cec1cfab0964acd6472506a4fa68a5abfe1f17c8cb8f65e368732a7c6a10bdc
+hash: da5f1b714507b2f7bd072adcb86a7f72d92277f8007a206b3b0e2217adcaaea5
 homepage: https://github.com/shinzui/keiro#readme
-latest: 0.27.0.0
+latest: 0.28.0.0
 license-name: BSD-3-Clause
 maintainer: nadeem@gmail.com
 synopsis: Event sourcing framework and workflow engine
@@ -1480,7 +1674,7 @@ test-bench-deps:
   effectful-core: '>=2.6 && <2.7 || >=2.7.1.1 && <2.8'
   filepath: '>=1.4 && <1.6'
   hasql: '>=1.10 && <1.11'
-  hasql-pool: '>=1.2 && <1.5'
+  hasql-pool: '>=1.4 && <1.5'
   hasql-transaction: '>=1.1 && <1.3'
   hs-opentelemetry-api: '>=1.0 && <1.1'
   hs-opentelemetry-exporter-in-memory: '>=1.0 && <1.1'
@@ -1491,9 +1685,9 @@ test-bench-deps:
   keiki: '>=0.9 && <0.10'
   keiki-codec-json: '>=0.9 && <0.10'
   keiro: '>=0'
-  keiro-core: '>=0.27.0.0 && <0.28'
-  keiro-migrations: ^>=0.27.0.0
-  keiro-test-support: '>=0.27.0.0 && <0.28'
+  keiro-core: '>=0.28.0.0 && <0.29'
+  keiro-migrations: ^>=0.28.0.0
+  keiro-test-support: '>=0.28.0.0 && <0.29'
   kiroku-store: '>=0.13.0.1 && <0.14'
   process: '>=1.6 && <1.7'
   shibuya-core: '>=0.13.0.1 && <0.14'
