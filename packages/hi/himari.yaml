@@ -22,6 +22,7 @@ all-versions:
 - 1.1.6.2
 - 1.1.6.3
 - 1.1.6.4
+- 1.1.7.0
 author: ncaq
 basic-deps:
   aeson: '>=2.2.3.0 && <2.4'
@@ -46,6 +47,7 @@ basic-deps:
   primitive: '>=0.9.1.0 && <0.10'
   retry: '>=0.9.3.1 && <0.10'
   safe: '>=0.3.21 && <0.4'
+  stm: '>=2.5.3.0 && <2.6'
   text: '>=2.1.2 && <2.2'
   time: '>=1.12.2 && <2'
   typed-process: '>=0.2.13.0 && <0.3'
@@ -59,9 +61,123 @@ changelog: |
   All notable changes to this project will be documented in this file.
 
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-  and this project adheres to [Haskell Package Versioning Policy](https://pvp.haskell.org/).
+  and version numbers use the `A.B.C.D` format of
+  the [Haskell Package Versioning Policy](https://pvp.haskell.org/).
+  What counts as a breaking change differs from the PVP.
+  See the compatibility policy in the
+  [README](https://github.com/ncaq/himari#互換性の方針).
 
   ## [Unreleased]
+
+  ## [1.1.7.0] - 2026-12-12
+
+  ### Added
+
+  - `CapturedLog` export in `Himari.Logger`,
+    a captured log entry holding its level and message text.
+    Invalid UTF-8 bytes in the message are replaced with U+FFFD
+  - `withCapturingLogAction` export in `Himari.Logger`,
+    which runs an action with a `LogAction` that collects logs instead of writing them,
+    and returns the result with the collected logs in output order,
+    useful for tests that inspect the log output.
+    The mutable storage of the logs is hidden inside the function.
+    Logs written concurrently from multiple threads are not lost
+  - `runSimpleCapturingEnv` export in `Himari.Env.Simple`,
+    which runs a `SimpleEnv` action with `withCapturingLogAction`
+    and returns the result with the collected logs.
+    It catches `ExitCode` and returns it as `Left`,
+    so that the logs written before an exit can be inspected
+  - Re-export `System.Exit` in `Himari.SafePrelude`,
+    such as `exitWith`, `exitFailure`, and `exitSuccess`.
+    They are fixed to `IO`, but are re-exported because there is no alternative for them
+  - Re-export `System.IO.Error` in `Himari.SafePrelude`
+    through the new submodule `Himari.Prelude.IOError`,
+    such as `isDoesNotExistError` and `isPermissionError`,
+    hiding `catchIOError`, `modifyIOError`, and `tryIOError` that are fixed to `IO`.
+    `catchIOError` of `Control.Monad.Catch` is still exported,
+    and `tryIO` of `UnliftIO` is available through `Himari.Prelude`.
+    Import `modifyIOError` from `System.IO.Error` explicitly if needed
+  - Warn `die` of `System.Exit` used directly or through himari,
+    because it writes `String` to stderr with an encoding that depends on the environment
+  - `lib.configFiles`, `lib.mkConfigFilesCheck`, and `lib.mkConfigFilesUpdate` flake outputs.
+    Projects using Nix flakes can check in their `checks`
+    that their copies of `.hlint.yaml` and `fourmolu.yaml` match those of the locked himari,
+    and overwrite the copies with a command made by `lib.mkConfigFilesUpdate`.
+    They do not evaluate haskell.nix, so no GHC is built or downloaded
+  - Document the recommended language edition and extensions in the README.
+    The list is the same as the extensions that `.hlint.yaml` enables to parse code
+  - Nix flake outputs `overlays.default` and `lib.haskellOverlay`,
+    which add himari to the Haskell package sets of nixpkgs such as `haskellPackages`.
+    They let projects use this himari while the one in nixpkgs is old or marked as broken
+  - hlint hints to replace `Data.Text.pack (show x)` with `Data.Text.show x`
+    and `Data.Text.Lazy.pack (show x)` with `Data.Text.Lazy.show x`,
+    which text 2.1.2 added as the same function as `pack . show`.
+    `convert (show x)` is not covered, because hlint does not know its result type
+  - `Himari.Char`: `Data.Char` re-exports, so `import Himari` provides functions
+    such as `isSpace`, `isDigit`, `ord`, `toLower`, and `toUpper`
+    (hiding the partial `chr`, `digitToInt`, and `intToDigit`,
+    which have the safe alternatives `chrMay`, `digitToIntMay`, and `intToDigitMay`,
+    and the constructors of `GeneralCategory`, whose names such as `Space` and `Control`
+    are too generic and likely to conflict).
+    Projects that also import `toLower` or `toUpper` of `Data.Text` unqualified
+    will get ambiguous names
+  - Re-export the modules that the hlint rules import qualified with a fixed alias,
+    such as `Data.Text`, `Data.ByteString`, and `Data.Map.Strict`,
+    under their original names with Cabal's `reexported-modules`.
+    Projects no longer need `text`, `bytestring`, `containers`, `unordered-containers`,
+    `aeson`, or `vector` in `build-depends` only to import these modules.
+    Projects that keep depending on those packages directly do not get ambiguous modules.
+    `Control.Lens` and `Text.Casing` are re-exported in the same way,
+    so projects can import the names hidden from them without `lens` or `casing` in `build-depends`
+  - Document in the README how to start a new project
+    from the Nix flake templates `haskell-himari` and `haskell-nix-himari`
+    of [ncaq/nix-templates](https://github.com/ncaq/nix-templates)
+
+  ### Changed
+
+  - Document the compatibility policy in the README.
+    Changes that silently alter runtime behavior,
+    or that force many design changes on applications, are breaking changes.
+    Adding or removing re-exports and changing hlint rules are not,
+    which differs from the PVP for removals
+  - Write the version of himari to the first line of `.hlint.yaml` and `fourmolu.yaml`,
+    so that their copies in other projects show which version they were taken from
+  - Point the `curl` commands in the README to the release tag instead of `master`
+  - Document in the README the criterion for hiding re-exported names:
+    hide names that are both common enough to conflict with popular libraries
+    and rarely used directly
+
+  ### Fixed
+
+  - The hlint messages for the `String` file IO functions `readFile`, `writeFile`, and `appendFile`
+    recommended `Data.Text.IO`, whose encoding also depends on the locale.
+    They now recommend `Data.Text.IO.Utf8`, which always reads and writes UTF-8
+  - Warn `readFile`, `writeFile`, and `appendFile` of `Data.Text.IO` and `Data.Text.Lazy.IO`,
+    because the encoding of a file does not depend on the locale.
+    The messages recommend `Data.Text.IO.Utf8`,
+    or `Data.ByteString.Lazy` with `encodeUtf8` for writing lazy `Text`.
+    The standard IO and handle functions of these modules are not warned,
+    because following the locale is intended for terminals
+  - The hlint messages for the other `String` IO functions, such as `putStrLn` and `getLine`,
+    no longer give the locale-dependent encoding as the reason,
+    because the `Text` functions they recommend follow the locale as well
+
+  ### Removed
+
+  - Hide `Context` and `argument` of `Control.Lens` from the re-exports,
+    which conflict with `Context` of Hakyll and `argument` of optparse-applicative.
+    `Context'` is hidden together because it is a type synonym of `Context`.
+    `Control.Lens` is now re-exported through the new submodule `Himari.Prelude.Lens`.
+    Import them from `Control.Lens` explicitly if needed,
+    which does not require `lens` in `build-depends`
+  - `Himari.Prelude.Casing`: Hide `Identifier` of `Text.Casing`,
+    which conflicts with `Identifier` of Hakyll.
+    Import it from `Text.Casing` explicitly if needed,
+    which does not require `casing` in `build-depends`
+  - GHC 9.12.2 from `tested-with`.
+    haskell.nix cannot build GHC 9.12.2 from source and its binary caches do not provide it,
+    so CI cannot test himari with it.
+    The `base` bounds still allow GHC 9.12.2
 
   ## [1.1.6.4] - 2026-12-02
 
@@ -544,6 +660,31 @@ description: |
   同じシンボル名をexportしていて衝突してしまうものは仕方がないので、
   qualified importを使ってもらいます。
 
+  ### 一般的な名前で直接使うことが稀なものは再エクスポートしない
+
+  再エクスポートした名前が定番のライブラリの名前と衝突すると、
+  利用側は`import Himari hiding (...)`を書く必要があります。
+
+  以下の両方に当てはまる名前は、
+  再エクスポートから隠します。
+
+  - 一般的な名前で、定番のライブラリの名前と衝突しやすい
+  - himariを使うコードが直接使うことは稀である
+
+  例えばlensの`Context`はHakyllの`Context`と衝突しますが、
+  lensを使うコードでも直接書くことは稀なので隠しています。
+  隠した名前も元のモジュールから明示的にimportすれば使えます。
+  この基準で名前を隠した`Control.Lens`と`Text.Casing`は、
+  himariが[`reexported-modules`で再公開](#build-depends)しているので、
+  `lens`や`casing`を`build-depends`に足す必要はありません。
+
+  一般的な名前でも、
+  himariを使うコードでよく使うものは衝突しても再エクスポートします。
+  よく使う名前を隠すと、
+  衝突が起きない多くのモジュールでもimportを書き足す必要が出るからです。
+  例えばUnliftIOの`try`はmegaparsecの`try`と衝突しますが、
+  himariを使うコードでよく使うので再エクスポートしています。
+
   ### なるべく独自のシンボルを定義しない
 
   himariはrioで言う`RIO.Text`のような独自のシンボルを定義することをなるべく避けます。
@@ -568,10 +709,93 @@ description: |
   GHCが警告を出してくれるので、
   気が付きやすいです。
 
+  ## テンプレート
+
+  Nix Flakesで新しくプロジェクトを作る場合は、
+  [ncaq/nix-templates: Flake templates](https://github.com/ncaq/nix-templates)
+  にあるhimariを使うテンプレートを利用できます。
+
+  テンプレートには、
+  [セットアップ](#セットアップ)で説明している設定が最初から含まれています。
+
+  プロジェクトのディレクトリで以下のどちらかのコマンドを実行してください。
+
+  ### haskell-himari
+
+  nixpkgsのHaskellパッケージセットを使うテンプレートです。
+
+  ```console
+  nix flake init -t 'github:ncaq/nix-templates#haskell-himari'
+  ```
+
+  ### haskell-nix-himari
+
+  [haskell.nix](https://ican-group.github.io/haskell.nix/)を使うテンプレートです。
+
+  haskell-himariに比べると重量級ですが、
+  Cabalのソルバーによる柔軟な依存解決などの恩恵を受けられます。
+
+  ```console
+  nix flake init -t 'github:ncaq/nix-templates#haskell-nix-himari'
+  ```
+
   ## セットアップ
 
   himariを使うプロジェクトでは、
   以下の設定ファイルをセットアップすることを強く推奨します。
+
+  設定ファイルの先頭の行には、
+  コピー元のhimariのバージョンが書かれています。
+  以下のコマンドのURLは、
+  このREADMEと同じバージョンのリリースのタグを指しています。
+  依存しているhimariのバージョンが違う場合は、
+  URLのタグをそのバージョンに合わせてください。
+
+  ### build-depends
+
+  himariは、
+  hlintの規約でqualified importして使うモジュールを、
+  Cabalの`reexported-modules`で元の名前のまま再公開しています。
+  `Data.Text`や`Data.ByteString`や`Data.Map.Strict`などです。
+
+  そのため以下のようなimportのためだけに、
+  `text`や`bytestring`や`containers`などを`build-depends`に書く必要はありません。
+
+  ```haskell
+  import Data.Map.Strict qualified as Map
+  import Data.Text qualified as T
+  import Himari
+  ```
+
+  ```cabal
+    build-depends:
+      himari
+  ```
+
+  再公開しているモジュールは、
+  [himari.cabal](./himari.cabal)の`reexported-modules`を参照してください。
+  hlintの規約で別名を決めているモジュールのうち、
+  `base`以外のパッケージのものです。
+  加えて、
+  一般的な名前を隠して再エクスポートしている`Control.Lens`と`Text.Casing`も再公開しています。
+  隠した名前を元のモジュールからimportする時に、
+  `lens`や`casing`を`build-depends`に書かずに済みます。
+
+  以下の点に注意してください。
+
+  - 再公開していないモジュールを使う場合は、
+    これまで通りそのパッケージを`build-depends`に書いてください。
+    例えば`Data.Text.Encoding`や`Data.ByteString.Builder`です。
+  - `text`などのバージョンはhimariの`build-depends`の範囲から選ばれます。
+    特定のバージョンの範囲が必要な場合は、
+    利用側の`build-depends`にも書いてください。
+  - 利用側が`text`などに直接依存したままでも、
+    モジュールが曖昧になってコンパイルが通らなくなることはありません。
+    同じ名前で再公開したモジュールは元のモジュールと同じものとして扱われるためです。
+  - GHCの`-Wunused-packages`は、
+    元のパッケージに直接依存している場合はimportをそのパッケージの利用として数えます。
+    そのため不要になった`text`などを`build-depends`に残していても警告は出ません。
+    不要になった依存は手で消してください。
 
   ### hlint
 
@@ -581,7 +805,7 @@ description: |
   既存の`.hlint.yaml`がある場合はマージしてください。
 
   ```console
-  curl -L 'https://raw.githubusercontent.com/ncaq/himari/master/.hlint.yaml' -o '.hlint.yaml'
+  curl -L 'https://raw.githubusercontent.com/ncaq/himari/v1.1.7.0/.hlint.yaml' -o '.hlint.yaml'
   ```
 
   ### fourmolu
@@ -596,12 +820,141 @@ description: |
   既存の`fourmolu.yaml`がある場合は`reexports`セクションをマージしてください。
 
   ```console
-  curl -L 'https://raw.githubusercontent.com/ncaq/himari/master/fourmolu.yaml' -o 'fourmolu.yaml'
+  curl -L 'https://raw.githubusercontent.com/ncaq/himari/v1.1.7.0/fourmolu.yaml' -o 'fourmolu.yaml'
   ```
 
   > [!NOTE]
   > fourmolu.yamlにはhimari固有のフォーマット設定(indentation, column-limitなど)も含まれています。
   > 素朴な設定ですが、プロジェクトに合わせて適宜変更してください。
+
+  ### 言語拡張
+
+  cabalファイルでは、
+  以下の言語の版と言語拡張を有効にすることを推奨します。
+  `NoImplicitPrelude`は、
+  `Prelude`の代わりに`import Himari`を使うために必要です。
+
+  <!-- generate-hlint: language-extensions begin -->
+
+  ```cabal
+  default-language: GHC2024
+  default-extensions:
+    ApplicativeDo
+    BlockArguments
+    CPP
+    DefaultSignatures
+    DerivingVia
+    DuplicateRecordFields
+    FunctionalDependencies
+    LexicalNegation
+    LinearTypes
+    MonadComprehensions
+    MultiWayIf
+    NegativeLiterals
+    NoFieldSelectors
+    NoImplicitPrelude
+    OverloadedLabels
+    OverloadedRecordDot
+    OverloadedStrings
+    ParallelListComp
+    PatternSynonyms
+    QualifiedDo
+    QuantifiedConstraints
+    QuasiQuotes
+    RecordWildCards
+    RecursiveDo
+    StrictData
+    TemplateHaskell
+    TypeData
+    TypeFamilies
+    TypeFamilyDependencies
+    ViewPatterns
+  ```
+
+  <!-- generate-hlint: language-extensions end -->
+
+  この一覧は、
+  `.hlint.yaml`がコードを解析する時に有効にする言語拡張と同じものです。
+  一覧に無い言語拡張を`default-extensions`に加えると、
+  hlintがその言語拡張を使ったコードを解析できないことがあります。
+  その場合は使うモジュールの先頭の`LANGUAGE`プラグマで有効にしてください。
+
+  himari自身のcabalファイルは、
+  `DerivingVia`と`TemplateHaskell`を`default-extensions`に含めていません。
+  `Safe`とマークしたモジュールではこれらの言語拡張を有効にできないので、
+  使うモジュールでだけ有効にしているためです。
+  Safe Haskellを使わないプロジェクトでは、
+  一覧の通りに有効にして問題ありません。
+
+  ### 設定ファイルをhimariの更新に追従させる
+
+  コピーした設定ファイルは、
+  himariを更新しても自動では変わりません。
+  himariを更新したら設定ファイルも更新してください。
+
+  Nixのflakeを使っているプロジェクトでは、
+  himariのflakeの`lib`が提供する関数で、
+  設定ファイルの更新と検査ができます。
+  `lib`はhaskell.nixを評価せずに使えるので、
+  GHCのビルドやダウンロードは発生しません。
+
+  flakeのinputにhimariを追加します。
+
+  ```nix
+  inputs.himari.url = "github:ncaq/himari/v1.1.7.0";
+  ```
+
+  [flake-parts](https://flake.parts/)の`perSystem`では、
+  以下のように更新のコマンドと検査を追加します。
+
+  ```nix
+  perSystem =
+    { pkgs, ... }:
+    {
+      apps.update-himari-config = {
+        type = "app";
+        program = pkgs.lib.getExe (inputs.himari.lib.mkConfigFilesUpdate pkgs);
+      };
+      checks.himari-config-files = inputs.himari.lib.mkConfigFilesCheck pkgs {
+        ".hlint.yaml" = ./.hlint.yaml;
+        "fourmolu.yaml" = ./fourmolu.yaml;
+      };
+    };
+  ```
+
+  以下のコマンドで、
+  Gitのリポジトリのルートにある設定ファイルを、
+  inputでロックしているバージョンのhimariのものに上書きします。
+
+  ```console
+  nix run .#update-himari-config
+  ```
+
+  引数にファイルの名前を並べると、
+  そのファイルだけを更新します。
+  独自の設定をマージしたファイルは、
+  上書きせずに差分を見て手でマージしてください。
+
+  ```console
+  nix run .#update-himari-config -- .hlint.yaml
+  ```
+
+  `mkConfigFilesCheck`は、
+  手元の設定ファイルがinputでロックしているバージョンのhimariのものと一致することを検査します。
+  一致しない場合は、
+  差分と更新のコマンドを表示して失敗します。
+  himariのinputを更新した時に、
+  設定ファイルの更新を忘れていれば`nix flake check`で気が付けます。
+
+  内容をバイト単位で比べるので、
+  独自の設定をマージしたファイルは検査の対象から外してください。
+  フォーマッターが設定ファイルを書き換える場合も一致しなくなるので、
+  設定ファイルをフォーマッターの対象から外してください。
+  設定ファイルそのものは`inputs.himari.lib.configFiles`で参照できます。
+
+  himariのflakeの`apps`には更新のコマンドを置いていません。
+  `nix run`はappを探す時にhimariのflakeの`packages`も評価するので、
+  haskell.nixの評価が必要になってしまうためです。
 
   ### AIエージェント向けのプラグイン
 
@@ -648,6 +1001,54 @@ description: |
   なのでhimariはhlintのルールで警告を出すことで対処しています。
   詳細は[セットアップ](#セットアップ)を参照してください。
 
+  ## 互換性の方針
+
+  himariのバージョン番号は、
+  [PVP](https://pvp.haskell.org/)と同じ`A.B.C.D`の形式です。
+  しかし何を破壊的変更として扱うかはPVPと異なります。
+
+  ### 破壊的変更として扱うもの
+
+  - ランタイムの動作が静かに変わる変更
+  - コンパイル時に検出されても、アプリケーション側が多数の設計変更を強いられる変更
+
+  型や呼び出しの構造を直す必要がある変更は後者に当たります。
+
+  ### 破壊的変更として扱わないもの
+
+  - 再エクスポートの追加
+  - 再エクスポートの削除
+  - hlintのルールの追加や変更
+
+  再エクスポートを追加すると、
+  利用側の名前と衝突してコンパイルが通らなくなることがあります。
+  再エクスポートを削除すると、
+  その名前を使っていた利用側のコンパイルが通らなくなります。
+  PVPは後者をメジャーバージョンの更新が必要な変更としています。
+
+  しかしどちらもコンパイラが検出するので変更にすぐ気が付けます。
+  importの追加や`hiding`や修飾のような機械的な書き換えで追随できます。
+  そのためhimariでは破壊的変更として扱いません。
+
+  himariは依存ライブラリのモジュールを丸ごと再エクスポートしています。
+  依存ライブラリがシンボルを追加するだけでもhimariのexportは変わるので、
+  himariの側だけで厳密に管理しても利用側が得られる保証は小さいです。
+
+  hlintのルールは助言であって、
+  コンパイルされるAPIではありません。
+  ルールが変わると利用側に新しい警告が出ることがありますが、
+  破壊的変更として扱いません。
+
+  ### バージョン番号の上げ方
+
+  - `A.B`: 破壊的変更
+  - `C`: 機能の追加、再エクスポートの追加と削除、新しい方針のhlintのルールの追加
+  - `D`: バグの修正、hlintのルールの修正、依存関係の範囲の変更
+
+  hlintのルールの追加でも、
+  既存のルールの意図から漏れていた警告を補うものは、
+  ルールの修正として`D`で扱います。
+
   ## Nix
 
   このプロジェクトは開発環境として、
@@ -656,6 +1057,72 @@ description: |
 
   あくまで開発環境として利用しているだけなので、
   himariを使うのにnixを利用する必要はありません。
+
+  ### nixpkgsの`haskellPackages`で使う
+
+  nixpkgsの`haskellPackages`にもhimariは入っていますが、
+  バージョンが古かったり、
+  `broken`になっていてビルドできなかったりすることがあります。
+
+  このflakeは、
+  nixpkgsのHaskellパッケージセットにこのリポジトリのhimariを足すoverlayを提供しています。
+  nixpkgsのhimariの`broken`が外れて、
+  利用しているnixpkgsに届くまでの間の手段です。
+  nixpkgsのものより新しいhimariを使いたい場合にも使えます。
+
+  flakeのinputにhimariを追加します。
+
+  ```nix
+  {
+    inputs = {
+      nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+      himari.url = "github:ncaq/himari";
+    };
+  }
+  ```
+
+  nixpkgsに`overlays.default`を当てると、
+  `haskellPackages.himari`がこのリポジトリのhimariになります。
+  `haskell.packages.ghc912`のような他のGHCのパッケージセットにも同じように足されます。
+
+  ```nix
+  pkgs = import nixpkgs {
+    inherit system;
+    overlays = [ himari.overlays.default ];
+  };
+  ```
+
+  NixOSやhome-managerの設定では`nixpkgs.overlays`に追加します。
+
+  ```nix
+  nixpkgs.overlays = [ inputs.himari.overlays.default ];
+  ```
+
+  Haskellのパッケージセットに直接当てたい場合は`lib.haskellOverlay`を使います。
+  `hfinal: hprev: { himari = ...; }`の形の関数です。
+
+  ```nix
+  haskellPackages = pkgs.haskellPackages.extend himari.lib.haskellOverlay;
+  ```
+
+  以下の点に注意してください。
+
+  - himariのflakeのinputであるhaskell.nixなどが、
+    利用側の`flake.lock`に記録されます。
+    これらを`flake.lock`に入れたくない場合は、
+    `flake = false`でhimariのソースだけをinputにして、
+    `callCabal2nix`で組んでください
+  - overlayはhimariの`nixpkgs`のinputやhaskell.nixを使わず、
+    overlayを当てたnixpkgsでビルドします。
+    なので`inputs.himari.inputs.nixpkgs.follows`のように、
+    nixpkgsを揃える必要はありません
+  - 依存パッケージはoverlayを当てたnixpkgsのものを使います。
+    himariのCIが検証しているのは、
+    このリポジトリの`flake.lock`で固定したnixpkgsだけです。
+    依存パッケージのバージョンがhimariの依存関係の範囲を満たさないと、
+    ビルドに失敗することがあります
+  - `callCabal2nix`はIFD(Import From Derivation)を使うので、
+    `allow-import-from-derivation`を無効にした環境では評価できません
 
   ### `nix flake show`が失敗する場合
 
@@ -666,9 +1133,9 @@ description: |
   これはhaskell.nixの既知の制限であり、
   現在のところ完全な回避策はありません。
 description-type: markdown
-hash: e569e5d2721cc5b3e72388c1dccfe01ebf141c12daffb567cca3f46fada5d3cd
+hash: bd16bbc9db0bdafe7b6cad7a8c78495c91299241c57b432b1f63c67c5c7195d1
 homepage: https://github.com/ncaq/himari
-latest: 1.1.6.4
+latest: 1.1.7.0
 license-name: Apache-2.0
 maintainer: ncaq@ncaq.net
 synopsis: A standard library for Haskell as an alternative to rio
@@ -698,6 +1165,7 @@ test-bench-deps:
   safe: '>=0.3.21 && <0.4'
   sandwich: '>=0'
   sandwich-quickcheck: '>=0'
+  stm: '>=2.5.3.0 && <2.6'
   text: '>=2.1.2 && <2.2'
   time: '>=1.12.2 && <2'
   typed-process: '>=0.2.13.0 && <0.3'
