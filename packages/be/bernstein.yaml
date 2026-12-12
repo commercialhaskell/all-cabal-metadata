@@ -1,0 +1,199 @@
+all-versions:
+- 0.1.0.0
+author: sheaf
+basic-deps:
+  base: '>=4.22 && <5'
+  bernstein: '>=0'
+  containers: '>=0.8 && <0.9'
+  deepseq: '>=1.5 && <1.6'
+  ghc-experimental: '>=9.1401 && <11'
+  primitive: '>=0.9 && <0.10'
+changelog: |
+  # Changelog for `bernstein`
+
+  ## 0.1.0.0 – 2026-12-12
+
+    - Initial release.
+changelog-type: markdown
+description: |+
+  # `bernstein`
+
+  A Haskell library for multivariate Taylor models in the Bernstein basis.
+
+  It's useful for real root isolation using floating-point arithmetic, improving
+  over interval arithmetic's dependency problem using Taylor models, making use
+  of the Bernstein polynomial basis for its computational advantages.
+
+  The library is fast, extensively using 256-bit SIMD vectors and avoiding
+  changes of CPU rounding modes (a common performance trap in interval
+  arithmetic).
+
+  ## The Bernstein basis
+
+  Compared with the Taylor basis $1, x, x^2, x^3, \ldots$, there are many
+  advantages to using the Bernstein basis (of Bézier curve fame):
+
+  $$
+  B_i^n(x) = \binom{n}{i} \, x^i \, (1-x)^{n-i}, \qquad i = 0, \ldots, n.
+  $$
+
+  ### Convexity
+
+  You may recall that any Bézier curve always lies within the convex hull of its
+  control points. This reflects the **convex hull** property of Bernstein
+  polynomials: the range of a polynomial is always contained within the convex
+  hull of its coefficients in the Bernstein basis.
+
+  This holds because the Bernstein basis polynomials form a **partition of
+  unity**: over $[0,1]$, they are non-negative and sum to $1$.
+
+  ### de Casteljau
+
+  Polynomials in the Bernstein basis can be evaluated using **de Casteljau's
+  algorithm**. This is the counterpart of Horner's method for the Taylor basis
+  (and of Clenshaw's algorithm for the Chebyshev basis).
+
+  To evaluate at $t$, replace each pair of neighbouring coefficients
+  $c_i, c_{i+1}$ by $(1-t) \, c_i + t \, c_{i+1}$, and repeat until a single value
+  is left. For the cubic with coefficients $(6, 4, -2, -4)$ and $t = \tfrac{1}{2}$:
+
+  ```
+  6     4    -2    -4
+     5     1    -3
+        3    -1
+           1
+  ```
+
+  Compared with Horner's method (and Clenshaw's algorithm), two things stand out:
+
+    - For $t$ in $[0,1]$, every step is a weighted average.
+      This makes the algorithm particularly numerically stable.
+    - The algorithm can also be used for subdivision (e.g. of Bézier curves).
+      The left side of the triangle (read downwards) gives the coefficients of the
+      polynomial restricted to $[0,t]$; the right side (read upwards) gives those
+      of the polynomial restricted to $[t,1]$.
+
+  ### Root finding
+
+  The derivative of a polynomial of degree $n$ has coefficients
+  $n \, (c_{i+1} - c_i)$. In particular, a polynomial with increasing
+  coefficients is increasing. This allows formulating an analogue of
+  Descartes' rule of signs: the number of roots of a polynomial in $(0,1)$,
+  counted with multiplicity, is at most the number of sign changes in its sequence
+  of coefficients, and has the same parity.
+
+  Together with subdivision, this makes Bernstein polynomials useful for real
+  root isolation. In the example above, the coefficients $(6, 4, -2, -4)$ change
+  sign once, so the polynomial has exactly one root in $(0,1)$. After subdividing,
+  $(6, 5, 3, 1)$ has no sign change and $(1, -1, -3, -4)$ has one, which allows
+  us to conclude that the root lies in $(\tfrac{1}{2}, 1)$.
+
+  ## Certified arithmetic
+
+  These properties make Bernstein polynomials a great tool in certified arithmetic,
+  where we want to provide rigorous enclosures that account for errors in
+  floating-point computations.
+
+  ### Interval arithmetic
+
+  The most basic way of doing certified arithmetic is **interval arithmetic**, in
+  which we perform arithmetic on intervals of floating-point numbers, and where
+  the lower endpoint is always rounded down and the upper endpoint is always
+  rounded up:
+
+  $$[a,b] + [c,d] = [a+c,\, b+d],$$
+  $$[a,b] - [c,d] = [a-d,\, b-c],$$
+  $$[a,b] \cdot [c,d] = [\min(ac,ad,bc,bd),\, \max(ac,ad,bc,bd)]$$
+
+  Real root isolation algorithms replace the evaluation of a function $f$ at a
+  point by its evaluation on an interval $X$, which returns an enclosure of all
+  the values that $f$ takes on $X$.
+
+  Newton's method becomes the **interval Newton method**
+
+  $$
+  N(X) = x - \frac{f(x)}{f'(X)},
+  $$
+
+  where $x$ is the midpoint of $X$ and $f'(X)$ is an enclosure of the derivative
+  on $X$ that does not contain $0$. Every root of $f$ in $X$ lies in $N(X)$, so
+  $X$ can be shrunk to $X \cap N(X)$. If this intersection is empty, there is no
+  root in $X$; if $N(X)$ is contained in $X$, there is exactly one (by Brouwer's
+  fixed point theorem).
+
+  ### Taylor models
+
+  Interval arithmetic suffers from the **dependency problem**: in an expression
+  such as $x - x$, it has no way of knowing that the two intervals are the same.
+  For example, if $x = [0,1]$, it will compute $x - x = [0,1] - [0,1] = [-1,1]$.
+
+  The idea of **Taylor models** is to approximate functions by their Taylor
+  polynomials: a Taylor model of a function $f$ on a domain $D$ consists of a
+  polynomial $p$ of degree at most $n$ and an interval $R$, the **remainder**,
+  such that
+
+  $$
+  f(x) - p(x) \in R \quad \text{for all } x \in D.
+  $$
+
+  Arithmetic is carried out on the polynomials, which keeps track of dependencies
+  ($x - x$ is the zero polynomial). Interval arithmetic is only used for the
+  remainder, which captures approximation error together with rounding errors.
+
+  ### Bernstein models
+
+  A Taylor model does not provide an enclosure of $f$ by itself: for that, we
+  still need to bound the range of the polynomial $p$. This is where the
+  Bernstein basis comes in, as the range can be read off the coefficients and
+  tightened by subdivision.
+
+  A **Bernstein model** is a Taylor model whose polynomial is stored in the
+  Bernstein basis. This library implements Bernstein models of functions of
+  several variables on the unit box $[0,1]^d$.
+
+  Consider for example $\cos^2 x + \sin^2 x - 1$. This is identically zero, but
+  interval arithmetic cannot see that:
+
+  ```haskell
+  ghci> import Math.Interval
+  ghci> i = I 0 1
+  ghci> cos i ^ 2 + sin i ^ 2 - 1
+  [-0.7080734182735714 .. 0.7080734182735715]
+  ```
+
+  With Bernstein models:
+
+  ```haskell
+  ghci> :set -XDataKinds
+  ghci> import Math.Bernstein.Shape
+  ghci> import Math.Bernstein.System
+  ghci> x = coordinateModel 0 :: SomeModel 1
+  ghci> c = cosineOfModel 14 ( 10 :. Nil ) x
+  ghci> s = sineOfModel   14 ( 10 :. Nil ) x
+  ghci> modelRange ( c * c + s * s - 1 )
+  [-1.1798461899391855e-12 .. 1.3171722179975999e-12]
+  ```
+
+  Here `c` and `s` are Bernstein models of degree $10$ of $\cos x$ and $\sin x$,
+  obtained from Taylor polynomials of degree $14$. The result is not exactly zero:
+  the remainder accounts for the truncation of the Taylor series, for the
+  reduction to degree $10$, and for floating-point rounding errors.
+
+description-type: markdown
+hash: 54122728ac5b47a6d80918e16e2c90c07bfd03613ed29075dcfdb3187f58ddc2
+homepage: https://codeberg.org/sheaf/bernstein
+latest: 0.1.0.0
+license-name: BSD-3-Clause
+maintainer: sheaf
+synopsis: Multivariate Taylor models in Bernstein form
+test-bench-deps:
+  base: '>=4.22 && <5'
+  bernstein: '>=0'
+  code-page: '>=0.2 && <0.3'
+  deepseq: '>=1.5 && <1.6'
+  falsify: '>=0.4 && <0.5'
+  primitive: '>=0.9 && <0.10'
+  tasty: '>=1.5 && <1.6'
+  tasty-bench: '>=0.5 && <0.6'
+  tasty-falsify: '>=0.1 && <0.2'
+...
