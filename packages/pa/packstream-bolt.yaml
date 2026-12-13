@@ -3,18 +3,14 @@ all-versions:
 - 0.1.0.1
 - 0.1.1.0
 - 0.1.2.0
+- 0.2.0.0
 author: philippedev101
 basic-deps:
-  base: '>=4.18 && <5'
+  base: '>=4.18 && <4.22'
   bytestring: '>=0.11 && <0.13'
   deepseq: '>=1.4 && <1.6'
-  hashable: '>=1.4 && <1.6'
-  int-cast: '>=0.2 && <0.3'
-  persist: '>=1.0 && <1.1'
   text: '>=2.0 && <2.2'
-  text-show: '>=3.10 && <3.12'
-  time: '>=1.11 && <1.15'
-  unordered-containers: '>=0.2 && <0.3'
+  unordered-containers: '>=0.2.10 && <0.3'
   vector: '>=0.13 && <0.14'
 changelog: |
   # Changelog for `packstream-bolt`
@@ -24,6 +20,47 @@ changelog: |
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   and this project adheres to the
   [Haskell Package Versioning Policy](https://pvp.haskell.org/).
+
+  ## 0.2.0.0 - 2026-12-13
+
+  `packstream-bolt 0.2.0.0` redesigns the library around strict PackStream v1 correctness, construction-time safety, and typed error handling. Integers use unpacked `Int64` directly instead of the MessagePack-era `PSInteger` wrapper, `PsStructure` becomes a read-only pattern synonym enforcing the 0 to 15 field limit at construction time, untyped `Result` / `Text` errors are replaced by a structured `PackStreamError` ADT (`Eq`, `Show`, `Exception`, `NFData`), and wire decoding enforces trailing-byte rejection and configurable container nesting depth limits (`DecodeLimits`).
+
+  Under the hood, this release replaces the unmaintained `persist` serialization backend with a zero-dependency strict `ByteString` cursor decoder and direct `Data.ByteString.Builder` encoder, dropping `persist`, `int-cast`, `text-show`, `time`, and direct `hashable` (eliminating all `allow-newer` overrides on GHC 9.12+). It also eliminates `IncoherentInstances`, removes Bolt-layer and MessagePack-leftover modules, detaches decoded `PsBytes` slices from receive buffers, grows decoded list buffers incrementally in `ST` to defeat nested pre-allocation bombs, and streams strict `Text`, `HashMap`, `NonEmpty`, and lazy `ByteString`/`Text` directly into `Builder`.
+
+  ### Breaking
+
+  - Replaced `PsInteger !PSInteger` with `PsInteger {-# UNPACK #-} !Int64` and removed `Data.PackStream.Integer` (`PSInteger`, `ToPSInteger`, `FromPSInteger`, `fromIntegerTry`): replace `PsInteger (toPSInteger n)` with `PsInteger n` and remove `fromPSInteger` unwrapping. Narrowing integer instances (`Int8`, `Int16`, `Int32`, `Int`, `Word8`, `Word16`, `Word32`) validate bounds via `Data.Bits.toIntegralSized` and report `IntOutOfRange`.
+  - Made `PsStructure` a read-only pattern synonym backed by an internal validated wrapper (`0 <= fields <= 15`) with a `COMPLETE` pragma so structures exceeding PackStream v1's 15-field wire limit cannot be constructed: pattern-matching `PsStructure tag fields` is unchanged, while construction moves to `structure0`..`structure8`, `structFromDict`, or checked `mkStructure`.
+  - Replaced `Data.PackStream.Result` (`Result`) and `Either Text` wire errors with a typed `PackStreamError` ADT (`Data.PackStream.Error`): replace `Success`/`Error` matches with `Right`/`Left` on `Either PackStreamError a`, and format messages via `renderPackStreamError` or `displayException`.
+  - Replaced the `toBinary :: a -> Put` method on `PackStream` with `toBuilder :: a -> Data.ByteString.Builder.Builder` (with top-level `packBuilder`).
+  - Enforced strict trailing-byte rejection in `unpack` / `unpack'` (returning `Left (TrailingBytes n)`) and bounded container nesting depth (default `dlMaxDepth = 128` via `DecodeLimits`, returning `Left (DepthLimitExceeded limit)`).
+  - Switched `PsDictionary` and `PackStream (HashMap Text v)` from `Data.HashMap.Lazy` to strict `Data.HashMap.Strict`.
+  - Removed `{-# LANGUAGE IncoherentInstances #-}`, `PackStream String` (use `Data.Text.Text` or `Data.Text.Lazy.Text`), `PackStream ()`, 2-tuple through 9-tuple instances, broken `(.=)` / `(.:)` operators, and inconsistent `lookupWithError` / `lookupMaybe` / `lookupMaybeError` / `fromOneField` helpers (use `lookupRequired`, `lookupOptional`, `decodeField1`, and `withTaggedStructure`).
+  - Removed out-of-scope and MessagePack-leftover modules: `Data.PackStream.Time`, `Data.PackStream.Timestamp`, `Data.PackStream.Generic`, `Data.PackStream.Assoc`, `Compat.Binary`, and `Compat.Prelude`.
+  - Moved wire tags, encoder, and decoder internals to unexposed `other-modules` (`Data.PackStream.Internal.*`); the public module surface is now `Data.PackStream`, `Data.PackStream.Ps`, and `Data.PackStream.Error`.
+
+  ### Added
+
+  - `Data.PackStream.Error` with structured `PackStreamError` constructors (`UnexpectedEOF`, `TrailingBytes`, `ReservedTag`, `InvalidUtf8`, `DepthLimitExceeded`, `LengthExceedsInput`, `TypeMismatch`, `IntOutOfRange`, `MissingKey`, `StructureTooLarge`, `StructureArityMismatch`, `SizeLimitExceeded`, `DecodeFailure`) and `renderPackStreamError :: PackStreamError -> Text`.
+  - `DecodeLimits` (`dlMaxDepth`), `defaultDecodeLimits`, `unpackWith`, and `unpackWith'` for configurable container nesting depth limits.
+  - `packBuilder` for direct `ByteString.Builder` composition and `packEither` / `packEither'` for pure 32-bit size validation prior to encoding.
+  - Safe structure constructors `mkStructure`, `structure0` through `structure8`, and `structFromDict`.
+  - Uniform `Either PackStreamError` decoding helpers: `psTypeName`, `typeMismatch`, `withNull`, `withBoolean`, `withInteger`, `withFloat`, `withBytes`, `withString`, `withList`, `withDictionary`, `withStructure`, `withTaggedStructure`, `lookupRequired`, `lookupOptional`, and `decodeField1`.
+
+  ### Changed
+
+  - Replaced the `persist` serialization backend with a custom zero-dependency strict `ByteString` cursor decoder and direct `Data.ByteString.Builder` encoder, dropping `persist`, `int-cast`, `text-show`, `time`, and direct `hashable` dependencies (leaving only `base`, `bytestring`, `deepseq`, `text`, `unordered-containers`, and `vector`).
+  - Encoded strict `Text` directly via `Data.Text.Foreign.lengthWord8` and `Data.Text.Encoding.encodeUtf8Builder` without intermediate `ByteString` allocations, and streamed `HashMap Text v`, `NonEmpty`, lazy `ByteString`, and lazy `Text` straight into `Builder` without intermediate container rebuilds.
+  - Decoded `PsList` directly into an incrementally grown mutable `Vector` in `ST` (preventing nested pre-allocation memory amplification while keeping single-allocation speed for lists up to 64 elements) and `PsDictionary` via a strict fold directly into `Data.HashMap.Strict`, eliminating intermediate list allocations and lazy value thunks.
+  - Detached decoded `PsBytes` payloads with `Data.ByteString.copy` so retaining a small byte array never pins a larger receive buffer in memory.
+  - Compacted `pack` / `pack'` initial builder allocation to a 256-byte safe strategy.
+
+  ### Fixed
+
+  - Validated `PsStructure` field counts against remaining input bytes before allocating in the decoder.
+  - Prevented malformed dictionary keys from decoding arbitrary values before failing, rejecting reserved tags with `ReservedTag` and non-string keys with `TypeMismatch`.
+  - Prevented silent `Int` truncation on 32-bit platforms when validating 32-bit PackStream lengths in both encoder and decoder.
+  - Removed `-Wno-overlapping-patterns` and unused default language extensions from `package.yaml`.
 
   ## 0.1.2.0 - 2026-12-09
 
@@ -65,129 +102,124 @@ changelog: |
   - TextShow instances for all types
 changelog-type: markdown
 description: |
-  # packstream
+  # packstream-bolt
 
-  Haskell implementation of the [PackStream](https://neo4j.com/docs/bolt/current/packstream/) binary serialization format, used as the wire format by Neo4j's BOLT protocol.
+  Haskell implementation of the [PackStream v1](https://neo4j.com/docs/bolt/current/packstream/) binary serialization format, used as the wire format by Neo4j's Bolt protocol.
 
-  PackStream is similar to [MessagePack](https://msgpack.org/) but adds a `Structure` type for encoding typed graph objects (nodes, relationships, temporal values, spatial points, etc.).
+  PackStream is similar to [MessagePack](https://msgpack.org/) but adds a `Structure` type for encoding tagged composite objects (nodes, relationships, temporal values, spatial points, etc.).
 
-  > **Note:** Most users should depend on [bolty](https://github.com/philippedev101/bolty) instead, which provides a full Neo4j driver. This package is useful if you need to work with the PackStream wire format directly.
+  > **Note:** Most users should depend on [bolty](https://github.com/philippedev101/bolty) instead, which provides a full Neo4j driver. This package is useful when working with the PackStream v1 wire format directly.
 
   ## Types
 
-  PackStream defines 9 value types, represented by the `Ps` algebraic data type:
+  PackStream v1 defines 9 value types, represented by the `Ps` algebraic data type:
 
-  | PackStream type | Haskell constructor | Description |
+  | PackStream type | Haskell pattern / constructor | Description |
   |---|---|---|
   | Null | `PsNull` | Missing or empty value |
   | Boolean | `PsBoolean !Bool` | True or false |
-  | Integer | `PsInteger !PSInteger` | Signed integer (up to 64-bit) |
-  | Float | `PsFloat !Double` | 64-bit IEEE 754 float |
+  | Integer | `PsInteger !Int64` | Signed 64-bit integer |
+  | Float | `PsFloat !Double` | 64-bit IEEE 754 big-endian float |
   | Bytes | `PsBytes !ByteString` | Raw byte array |
   | String | `PsString !Text` | UTF-8 text |
-  | List | `PsList !(Vector Ps)` | Ordered collection |
-  | Dictionary | `PsDictionary !(HashMap Text Ps)` | Key-value map (text keys) |
-  | Structure | `PsStructure !Tag !(Vector Ps)` | Tagged composite (tag byte + positional fields) |
+  | List | `PsList !(Vector Ps)` | Ordered sequence of values |
+  | Dictionary | `PsDictionary !(HashMap Text Ps)` | Strict key-value map (`Text` keys) |
+  | Structure | `PsStructure tag fields` | Tagged composite (tag byte + 0 to 15 positional fields) |
 
-  Integers use a variable-width encoding: values in `[-16, 127]` are encoded in a single byte (no tag), with `INT_8`, `INT_16`, `INT_32`, and `INT_64` for larger values.
+  Integers use a canonical variable-width encoding: values in `[-16, 127]` fit in a single byte (`TINY_INT`), with `INT_8`, `INT_16`, `INT_32`, and `INT_64` for larger values.
 
-  ## The `PackStream` type class
+  `PsStructure` is a read-only pattern synonym backed by an internal validated wrapper, making it impossible to construct an invalid structure with more than 15 fields. Construct structures using `structure0` through `structure8`, `structFromDict`, or the checked `mkStructure :: Tag -> Vector Ps -> Either PackStreamError Ps`.
 
-  Convert between Haskell types and `Ps` values:
+  ## The `PackStream` typeclass
+
+  Convert between Haskell types and `Ps` values, or stream straight into a `ByteString.Builder`:
 
   ```haskell
   class PackStream a where
-    toPs   :: a -> Ps           -- encode to Ps AST
-    toBinary :: a -> Put        -- encode directly to wire format (optional, defaults to putPs . toPs)
-    fromPs :: Ps -> Result a    -- decode from Ps AST
+    toPs      :: a -> Ps
+    toBuilder :: a -> Builder
+    fromPs    :: Ps -> Either PackStreamError a
   ```
 
-  Built-in instances exist for `Bool`, `Int`, `Int64`, `Word8`, `Word16`, `Word32`, `Double`, `Text`, `ByteString`, `Vector`, `HashMap Text`, `Maybe`, tuples (up to 9), and more.
+  Built-in instances exist for `Ps`, `Bool`, `Int8`, `Int16`, `Int32`, `Int64`, `Int`, `Word8`, `Word16`, `Word32`, `Double`, strict and lazy `ByteString`, strict and lazy `Text`, `Maybe`, `Vector`, lists, `NonEmpty`, and `HashMap Text`.
+
+  `String` intentionally has no `PackStream` instance: use `Data.Text.Text` (or `Data.Text.Lazy.Text`) for UTF-8 strings. Likewise, `Word64`, `Word`, and `Integer` have no total instance because PackStream v1 integers are strictly signed 64-bit (`Int64`). Narrowing integer instances (`Int8`, `Int16`, `Int32`, `Int`, `Word8`, `Word16`, `Word32`) fail with `IntOutOfRange` when a decoded value exceeds the target range.
 
   ## Quick start
 
   ### Encoding and decoding `Ps` values
 
   ```haskell
-  import Data.PackStream (pack, unpack)
-  import Data.PackStream.Ps (Ps(..))
-  import qualified Data.HashMap.Lazy as H
+  import Data.PackStream
+  import qualified Data.HashMap.Strict as HM
 
   -- Encode a dictionary to binary
-  let ps = PsDictionary $ H.fromList
+  let ps = PsDictionary $ HM.fromList
         [ ("name", PsString "Alice")
         , ("age",  PsInteger 30)
         ]
-  let bytes = pack ps  -- :: Lazy ByteString
+  let bytes = pack ps  -- :: Data.ByteString.Lazy.ByteString
 
-  -- Decode binary back to a Ps value
+  -- Decode binary back to a Ps value (enforces nesting depth and rejects trailing bytes)
   case unpack bytes of
     Right val -> print (val :: Ps)
-    Left err  -> putStrLn $ "Decode error: " <> show err
+    Left err  -> putStrLn $ "Decode error: " <> displayException err
   ```
+
+  Use `packBuilder` to compose directly into an outer `Data.ByteString.Builder.Builder` without intermediate `ByteString` allocations, `packEither` / `packEither'` to validate 32-bit wire length limits without throwing exceptions, and `unpackWith` / `unpackWith'` to configure custom `DecodeLimits` (default `dlMaxDepth = 128`).
 
   ### Custom types
 
   ```haskell
-  import Data.PackStream.Ps (PackStream(..), Ps(..), (.:), withDictionary)
-  import Data.PackStream.Result (Result(..))
-  import qualified Data.HashMap.Lazy as H
+  import Data.PackStream
+  import qualified Data.HashMap.Strict as HM
+  import Data.Int (Int64)
+  import Data.Text (Text)
 
   data Person = Person { name :: Text, age :: Int64 }
 
   instance PackStream Person where
-    toPs Person{name, age} = PsDictionary $ H.fromList
+    toPs Person{name, age} = PsDictionary $ HM.fromList
       [ ("name", toPs name)
       , ("age",  toPs age)
       ]
 
     fromPs = withDictionary "Person" $ \m -> do
-      name <- m .: "name"  -- uses (.:) operator for key lookup + decode
-      age  <- m .: "age"
-      pure $ Person name age
+      name <- lookupRequired "name" m
+      age  <- lookupRequired "age" m
+      pure (Person name age)
   ```
 
   ### Structures
 
-  Structures are the key differentiator from MessagePack. They carry a tag byte identifying the type and positional fields:
+  Structures carry a signature tag byte and 0 to 15 positional fields:
 
   ```haskell
-  import Data.PackStream.Ps (Ps(..), PackStream(..))
+  import Data.PackStream
+  import Data.Int (Int64)
   import qualified Data.Vector as V
 
   -- A Date structure (tag 0x44) with one field: days since Unix epoch
-  let date = PsStructure 0x44 (V.singleton (PsInteger 19737))
+  let date = structure1 0x44 (PsInteger 19737)
 
   -- Define a custom structure type
-  data MyDate = MyDate { days :: Int64 }
+  newtype MyDate = MyDate { days :: Int64 }
 
   instance PackStream MyDate where
-    toPs (MyDate d) = PsStructure 0x44 (V.singleton (toPs d))
-    fromPs (PsStructure 0x44 fs) | V.length fs == 1 = MyDate <$> fromPs (fs V.! 0)
-    fromPs other = typeMismatch "MyDate" other
+    toPs (MyDate d) = structure1 0x44 (toPs d)
+    fromPs = withTaggedStructure "MyDate" 0x44 1 $ \fs ->
+      MyDate <$> fromPs (fs V.! 0)
   ```
-
-  Neo4j uses structures for graph types (Node `0x4E`, Relationship `0x52`, Path `0x50`), temporal types (Date `0x44`, Time `0x54`, DateTime `0x49`, Duration `0x45`), and spatial types (Point2D `0x58`, Point3D `0x59`).
 
   ## Module structure
 
   **Public API:**
 
-  - `Data.PackStream` — top-level `pack`/`unpack` + re-exports
-  - `Data.PackStream.Ps` — core `Ps` type, `PackStream` class, operators
-  - `Data.PackStream.Result` — `Result` type (`Success`/`Error`)
-  - `Data.PackStream.Tags` — wire format tag constants
-  - `Data.PackStream.Time` - opt-in `PackStream` instances for `Data.Time`'s `UTCTime`, `Day`, and `TimeOfDay`
-  - `Data.PackStream.Timestamp` — helpers for epoch-based temporal conversions
+  - `Data.PackStream` - top-level `pack`/`pack'`/`packBuilder`/`packEither`/`unpack`/`unpack'`/`unpackWith` API, `DecodeLimits`, and re-exports
+  - `Data.PackStream.Ps` - core `Ps` AST, safe structure constructors, `PackStream` class, and decoding helpers
+  - `Data.PackStream.Error` - typed `PackStreamError` ADT (`Eq`, `Show`, `Exception`, `NFData`) and `renderPackStreamError`
 
-  **Internal modules** (exposed but not part of the stable API):
-
-  - `Data.PackStream.Get` / `Data.PackStream.Get.Internal` — binary decoding primitives
-  - `Data.PackStream.Put` — binary encoding primitives
-  - `Data.PackStream.Integer` — variable-width integer encoding
-  - `Data.PackStream.Generic` — GHC.Generics-based deriving (experimental)
-  - `Data.PackStream.Assoc` — ordered association lists
-  - `Compat.Binary` / `Compat.Prelude` — compatibility wrappers
+  Wire encoding, decoding, and marker byte constants live in unexposed internal modules (`Data.PackStream.Internal.*`).
 
   ## Supported GHC versions
 
@@ -197,19 +229,19 @@ description: |
 
   Apache-2.0
 description-type: markdown
-hash: 71bd9f3b7b8e3458f05fe40c2df9c6bf576fab565b5dcfbe99ebdbe6bf89a2ba
+hash: 6921d2aff2e05afbeacf17f145abec8250bd841bc28c7585b639de09c956b3b1
 homepage: https://github.com/philippedev101/packstream#readme
-latest: 0.1.2.0
+latest: 0.2.0.0
 license-name: Apache-2.0
 maintainer: philippedev101@gmail.com
-synopsis: PackStream binary serialization format
+synopsis: PackStream v1 binary serialization format
 test-bench-deps:
   QuickCheck: '>=2.14 && <2.19'
-  base: '>=4.18 && <5'
+  base: '>=4.18 && <4.22'
   bytestring: '>=0.11 && <0.13'
+  deepseq: '>=1.4 && <1.6'
   packstream-bolt: '>=0'
   sandwich: '>=0.2 && <0.4'
   text: '>=2.0 && <2.2'
-  time: '>=1.11 && <1.15'
-  unordered-containers: '>=0.2 && <0.3'
+  unordered-containers: '>=0.2.10 && <0.3'
   vector: '>=0.13 && <0.14'
