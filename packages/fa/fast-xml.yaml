@@ -1,5 +1,6 @@
 all-versions:
 - 0.1.0.0
+- 0.1.0.1
 author: Lorenzo
 basic-deps:
   base: '>=4.18 && <5'
@@ -13,6 +14,12 @@ basic-deps:
   unix: '>=2.8 && <2.9'
 changelog: |
   # Changelog
+
+  ## 0.1.0.1
+
+  Documentation only. The README warns up front that strings kept from a
+  parse keep the whole input in memory, with a typical case and how to copy
+  them; the package description is laid out properly on Hackage.
 
   ## 0.1.0.0
 
@@ -45,6 +52,11 @@ description: |
                          (X.descendantsNamed "title" (X.docRoot doc))
   ```
 
+  > **Strings you keep from a parse keep the whole input in memory.** Names, attribute
+  > values and text are slices of the input buffer, not copies, so holding on to a single
+  > 10-byte string from a 500 MB file keeps all 500 MB alive. Copy what you keep beyond the
+  > parse: see [Strings keep the input alive](#strings-keep-the-input-alive).
+
   ## Which API do I use?
 
   | I want | Use |
@@ -57,6 +69,40 @@ description: |
   | a stream (pipe, socket, decompressor) | [`Text.XML.Fast.Stream`](#streams), or the [conduit/streamly adapters](#conduit-and-streamly) |
 
   The examples assume `OverloadedStrings`, and `import qualified Data.ByteString as B`.
+
+  ## Strings keep the input alive
+
+  Names, attribute values and text are slices of the input, which makes parsing fast. But a
+  slice keeps its whole buffer alive: the entire input (with streams, its 64 KB chunk). That is
+  harmless while you use the results and drop them with the document, and a leak when you keep
+  a few of them longer.
+
+  A typical case: a small table kept from a large file for the life of the program. Copy what
+  you keep; it is cheap next to parsing:
+
+  ```haskell
+  import qualified Data.ByteString as B
+  import qualified Data.Map.Strict as M
+  import Text.XML.Fast (XmlError, attr, child, textContent)
+  import qualified Text.XML.Fast.SAX as SAX
+
+  loadPrices :: B.ByteString -> Either XmlError (M.Map B.ByteString B.ByteString)
+  loadPrices = SAX.foldElements (\depth n -> depth == 1 && n == "product") add M.empty
+    where
+      add prices product = case (attr "sku" product, child "price" product) of
+        (Just sku, Just price) -> M.insert (B.copy sku) (B.copy (textContent price)) prices
+        _ -> prices
+  ```
+
+  `T.decodeUtf8` copies too, so keeping `Text` needs no `B.copy`. For a whole subtree, use
+  `copyElement <$> child "settings" root`.
+
+  * The compact DOM's `textT` and `textContentT` share the input too: keep their `Text` with
+    `T.copy`.
+  * For many small strings kept long, `Text` is the better copy: unlike `B.copy`'s, its buffer is
+    unpinned, so the garbage collector can move it.
+  * A string kept from a [mapped file](#huge-files) keeps the file mapped.
+  * In a heap profile, a few huge `ARR_WORDS` or pinned buffers mean a kept slice.
 
   ## DOM or compact DOM?
 
@@ -105,7 +151,8 @@ description: |
   * `Element` binds all children, `Elem` only the child elements: use one of the two throughout
     a match. The other patterns are `Text`, `CData`, `Comment` and `Instruction`.
   * Pattern fields are lazy. In optimised builds, patterns allocate the same as the accessors.
-  * `textT` and `textContentT` return `Text` without validating the UTF-8 again.
+  * `textT` and `textContentT` return `Text` without validating or copying: it shares the input
+    (see [Strings keep the input alive](#strings-keep-the-input-alive)).
 
   ## SAX
 
@@ -163,8 +210,8 @@ description: |
 
   * Callbacks run during the parse, so they may already have run for the start of a document
     that turns out to be malformed later. Throw an exception from a callback to stop early.
-  * Elements and strings point into the mapped file: use `copyElement` on what you keep
-    (see [below](#keeping-strings-after-parsing)).
+  * Elements and strings point into the mapped file: copy what you keep
+    (see [Strings keep the input alive](#strings-keep-the-input-alive)).
   * The whole input is checked to be valid UTF-8 first, an extra fast pass over the file. A
     UTF-16 or ISO-8859-1 file is transcoded to UTF-8 in memory, which needs memory the size of
     the file.
@@ -280,16 +327,6 @@ description: |
   (`optEntityExpansionLimit`, `optEntityExpansionRatio`, `optEntityDepthLimit`) with any
   `...With` function.
 
-  ## Keeping strings after parsing
-
-  Strings that needed no decoding are slices of the input, so keeping one keeps the whole input
-  alive. Copy what you keep once you're done with the document (this applies to every API):
-
-  ```haskell
-  titles doc = map (B.copy . X.textContent) (X.descendantsNamed "title" (X.docRoot doc))
-  config doc = X.copyElement <$> X.child "config" (X.docRoot doc)  -- one copy for the subtree
-  ```
-
   ## Conformance
 
   All **1727** applicable tests of the [W3C XML Conformance Test Suite](https://www.w3.org/XML/Test/)
@@ -350,9 +387,9 @@ description: |
 
   BSD-3-Clause
 description-type: markdown
-hash: f2e927dc673331b7a2f5806d8c6732230509d0d62752e1e316eb29c2765b2895
+hash: 1c61e944565953c70e967c3f2da148908ff6473feae8c8b8d5b207af56d5250f
 homepage: https://github.com/lorenzo/fast-xml
-latest: 0.1.0.0
+latest: 0.1.0.1
 license-name: BSD-3-Clause
 maintainer: Lorenzo
 synopsis: A fast, complete, well-formedness-checking XML 1.0 parser built on flatparse
