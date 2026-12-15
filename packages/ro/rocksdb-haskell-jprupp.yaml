@@ -22,227 +22,335 @@ all-versions:
 - 2.7.1
 - 2.8.0
 - 2.8.1
+- 2.9.0
 author: ''
 basic-deps:
-  base: '>=4.9 && <5'
+  base: '>=4.14 && <5'
   bytestring: '>=0'
   data-default: '>=0'
   directory: '>=0'
-changelog: "## 2.8.1\n\n### Added\n- Table files written outside a database and taken
-  in whole: `withSstFile`\n  and `sstPut` write one from keys in rising order, and
-  `ingestFiles` and\n  `ingestFilesCF` hand files to a database, moved or copied,
-  all or none\n  (`rocksdb_sstfilewriter_*` and `rocksdb_ingest_external_file` of
-  the C\n  API). A load of millions of sorted keys then costs one sequential write,\n
-  \ on as many threads as there are files, with no log, no memtable and no\n  compaction.
-  A file has the default options of RocksDB and no Bloom\n  filter.\n\n### Changed\n-
-  CI runs through the workflow that the Haskell packages of jprupp share in\n  [jprupp/tools](https://github.com/jprupp/tools),
-  with the check of\n  `stack.yaml` for local paths (`check-stack-paths`) and the
-  cache of the\n  Nix build kept per release of nixpkgs.\n- `scripts/reject-local-path-deps.sh`
-  is gone: `check-stack-paths`, from\n  jprupp/tools, replaces it.\n\n## 2.8.0\n\n
-  * `maxBackgroundJobs`, a new field of `Config`: how many threads RocksDB may\n   use
-  at once to flush memtables and to compact files, where its default is\n   two, one
-  of each. A database that has a backlog of compactions, after a\n   bulk load for
-  instance, works through it with one thread unless it is\n   given more. More threads
-  only help where the disk and the cores have room\n   for them: a compaction that
-  already waits for a slow disk is not made\n   faster by a second one, and both take
-  from the reads.\n * `partitionIndexAndFilters`, another new field of `Config`: the
-  index and\n   the filter of each table file are written in pieces of 4 KiB under
-  a small\n   index of their own. Each is otherwise one block that grows with the
-  file,\n   megabytes for a file of 64 MiB with a filter, and a database that has
-  more\n   of them than its block cache holds loads and drops them at nearly every\n
-  \  lookup. Measured on a database of 1.6 TB with a cache of 1 GiB: the cache\n   held
-  the index and filter of 400 of 32,000 files and three megabytes of\n   data, and
-  a lookup took 0.8 ms of processor time on an idle disk. With\n   pieces, a lookup
-  loads the two that it needs. It applies to files written\n   from then on; existing
-  files keep their layout until compacted.\n * `compactRange` writes again every table
-  file of a range of keys, those of\n   the last level included, so that the files
-  a database already has get the\n   layout of its present `Config`: a Bloom filter,
-  or\n   `partitionIndexAndFilters`. RocksDB's own compactions rarely reach the\n
-  \  last level, where most of the data is.\n * Many entries of an iterator in one
-  foreign call. `iterNext` and `iterPrev`\n   can wait for the disk, so each is a
-  call for which the Haskell thread\n   gives up its capability and has to get one
-  back, and a scan made one for\n   every entry. `iterChunk` walks the iterator in
-  C, in a small function\n   that now comes with the package (`cbits/rocksdb_haskell.c`),
-  and returns\n   up to 256 entries or 1 MiB from one call, forwards or backwards,
-  within a\n   prefix if one is given, with a flag that tells whether more follow.
-  A\n   `ChunkConfig` sets those limits. `iterEntries`, `iterEntriesBack`,\n   `iterEntriesPrefix`
-  and `iterEntriesPrefixBack` are short forms for a\n   known number of entries. All
-  of them leave the iterator on the first\n   entry that they did not return, respect
-  the bounds of an `IterConfig`,\n   and throw if the iterator stopped at an error.
-  The single steps are\n   unchanged.\n\n   Seconds for every thread to read 200,000
-  entries of 52 bytes, on four\n   capabilities and four cores (`stack bench`):\n\n
-  \  | Scan                                  | 1 thread | 16 threads |\n   | -------------------------------------
-  | -------- | ---------- |\n   | Single steps, loop not tail recursive | 0.78     |
-  3.9        |\n   | Single steps, loop tail recursive     | 0.090    | 0.50       |\n
-  \  | Chunks of 256 entries                 | 0.048    | 0.25       |\n\n   With
-  all 24 hardware threads of the machine free, the sixteen threads\n   took 4.4, 0.83
-  and 0.12 seconds: threads inside the call hold no\n   capability, so chunks gain
-  more where there are more cores than\n   capabilities. The first row is a loop that
-  returns its list with\n   `(entry :) <$> go`; the run-time system walks the stack
-  at every such\n   call, and that loop leaves a frame on it for every entry.\n *
-  A large batch in a few foreign calls. `write` hands RocksDB the\n   operations of
-  a batch one call at a time, each a call for which the\n   Haskell thread gives up
-  its capability and has to get one back. For the\n   65,000 keys of a Bitcoin block
-  that was more than half of the time of\n   the batch, and nearly all of it in a
-  program whose other threads were\n   busy. `writePacked` takes the batch as chunks
-  of packed records, and a\n   second function of `cbits/rocksdb_haskell.c` adds the
-  operations of a\n   chunk to the batch in one call. The batch is then written as
-  before:\n   atomically, with one write, however many chunks it came in.\n\n   `packOps`
-  packs a list of `BatchOp` into a chunk. A program that\n   serialises its keys and
-  values itself can write records straight into\n   its own buffers instead, with
-  no `ByteString` for each: it leaves\n   `packedHeaderSize` bytes, serialises the
-  key and the value after them,\n   and fills in the header with `pokePackedHeader`
-  once the lengths are\n   known. Records are not aligned, so the next one starts
-  where the last\n   one ended.\n\n   A chunk is checked in C before anything of it
-  is used. One that is cut\n   short, that has a length reaching past its end, an
-  operation that does\n   not exist or a delete with a value, makes `writePacked`
-  throw, with\n   nothing written.\n\n   A record can also ask for a merge (`PackedMerge`),
-  which is handed to\n   `rocksdb_writebatch_merge`. The binding still has no way
-  to give a\n   column family a merge operator, so RocksDB refuses such a batch; the\n
-  \  format has it so that it need not change later.\n\n   The format is this package's
-  own. It is not RocksDB's internal encoding\n   of a batch (`rocksdb_writebatch_create_from`),
-  which would save a copy\n   and tie the binding to the insides of RocksDB.\n\n   Milliseconds
-  to write a batch of 65,000 operations and 6 MB over four\n   column families, on
-  four capabilities and four cores\n   (`stack bench rocksdb-haskell-jprupp:bench:batch`):\n\n
-  \  | Way to write the batch                    | Alone | Next to 8 busy threads
-  |\n   | ----------------------------------------- | ----- | ----------------------
-  |\n   | `write`: a call for each operation        | 48    | 420                    |\n
-  \  | `writePacked`, with `packOps` in the time | 28    | 115                    |\n
-  \  | `writePacked`, chunks packed beforehand   | 22    | 28                     |\n\n
-  \  All three end with the same write, of about 20 ms. Alone, the calls of\n   `write`
-  cost 400 ns an operation. Next to threads that compute, the\n   thread waits for
-  a capability after each of its 65,000 calls. With all\n   24 hardware threads of
-  the machine free, that took `write` 1,160 ms,\n   and packed chunks 31.\n * Merge
-  records and merge operators. A merge record is a third kind of\n   write, next to
-  a put and a delete: it says how a value changes, and\n   RocksDB stores it without
-  reading the value. The merge operator of the\n   column family works out the value
-  when the key is read, and when a\n   compaction brings the records and the value
-  together. A program that\n   adds to counters or to lists by the thousand no longer
-  reads each one\n   first.\n   - `mergeOperator`, a new field of `Config`, gives
-  a column family its\n     operator, or the default one when it is in the `Config`
-  of the\n     database. `UInt64Add` is RocksDB's own, for counters. `MergeFunctions`\n
-  \    makes one of a name and the addresses of two C functions, a full merge\n     and
-  a partial merge, with the types `FullMerge` and `PartialMerge`.\n     They are C
-  functions because RocksDB calls them from its own threads;\n     `cbits/rocksdb_haskell.h`
-  says what they must do, and a third function\n     of `cbits/rocksdb_haskell.c`
-  makes the operator around them.\n   - `Merge` and `MergeCF` are new constructors
-  of `BatchOp`, written by\n     `write` and packed by `packOps` as `PackedMerge`
-  records. `merge` and\n     `mergeCF` write one record. Code that matches on every
-  `BatchOp` has\n     two more cases.\n   - `get`, `multiGet`, iterators and chunks
-  return merged values, and\n     need no change.\n   - A column family with merge
-  records must be given its operator by\n     every program that opens the database.
-  RocksDB 11.1 opens it without:\n     it then drops the merge records that are still
-  in the write-ahead\n     log, with no error, and a read of a key with a value under
-  merge\n     records crashes the process. The README has the whole table.\n * `flush`
-  writes the memtable of a column family to a table file and waits\n   for it, and
-  `disableAutoCompactions`, a new field of `Config`, stops\n   RocksDB from compacting
-  a column family in the background. They are for\n   tests and benchmarks that need
-  data in table files, a file for each\n   flush, and for bulk loads that end with
-  `compactRange`.\n * The `Config` record has new fields, so code that builds one
-  without `def`\n   has to set them; code that starts from `def` needs no change.
-  This is why\n   the version is 2.8.0 and not 2.7.2.\n\n## 2.7.1\n\n * Documentation
-  and tests only; the library behaves as in 2.7.0.\n * The documentation of `prefixSameAsStart`
-  was wrong on one point and silent\n   on another. It said that the option does nothing
-  after `iterFirst` or\n   `iterLast`: it does, the iterator stays within the prefix
-  of the key that\n   it finds there. And it did not say that every key, sought or
-  stored, has\n   to be at least as long as the `prefixLength`: RocksDB takes the
-  prefix of\n   a key without checking its length, and reads past the end of a shorter\n
-  \  one. Both are now in the Haddock and in the README, and the first has\n   tests.\n\n##
-  2.7.0\n\n * Bounded iterators. `withIterConfig` creates an iterator that RocksDB
-  itself\n   stops, as an `IterConfig` says: at a `lowerBound` or an `upperBound`,
-  or at\n   the end of the prefix that it was sent to, with `prefixSameAsStart`. Until\n
-  \  now a scan of a range could only stop by reading the first key past it,\n   and
-  when the keys past it had been deleted, RocksDB stepped over the marker\n   of every
-  one to find that key. A scan of an empty range followed by 20,000\n   deleted keys
-  took 2,600 microseconds; with an upper bound it takes 2.5.\n   `prefixUpperBound`
-  gives the bound that ends a prefix, and\n   `createIteratorConfig` manages such
-  an iterator by hand.\n * `totalOrderSeek`, also in `IterConfig`, walks every key
-  in order in a\n   database that has a `prefixLength`, where a plain iterator only
-  promises\n   the keys of one prefix.\n * The `DB` record has a new field, `snapshot`,
-  with the snapshot that its\n   read options read from. Code that builds a `DB` by
-  hand has to set it;\n   code that gets one from `withDB`, `withDBCF` or `withSnapshot`
-  needs no\n   change. This is why the version is 2.7.0 and not 2.6.5.\n\n## 2.6.4\n\n
-  * Iterators read rows about three times faster. `iterValid`, `iterKey` and\n   `iterValue`
-  now reach RocksDB through unsafe foreign calls. The three only\n   read what the
-  iterator already holds, and reading one row with `iterEntry`\n   and `iterNext`
-  makes five of them; as safe calls each cost about 0.4\n   microseconds. Walking
-  700,000 rows took 2.8 microseconds a row before and\n   0.8 after. The calls that
-  move an iterator, which can read from disk, are\n   safe calls as before.\n\n##
-  2.6.3\n\n * Documentation only; the library behaves as in 2.6.2.\n * References
-  in the Haddock that named both a type and its constructor, such\n   as `DB` and
-  `Config`, now say that they mean the type, and two that named\n   nothing in scope
-  are fixed: the documentation builds without warnings about\n   ambiguous or unresolved
-  identifiers.\n * The documentation of `withIter` said to set a snapshot in the read
-  options,\n   which the API has no way to do. It now says how: create the iterator
-  from\n   the `DB` that `withSnapshot` provides.\n * Remove an unused import.\n *
-  The test suite grows from 17 tests to 51. It now covers deletes, batches,\n   `withSnapshot`,
-  iteration backwards, empty keys and values, binary data,\n   and the errors of opening
-  a database, none of which had a test. Six of the\n   tests are QuickCheck properties
-  that compare the database with a `Map`\n   after random writes. The suite also compiles
-  without warnings.\n * A badge in the README shows the state of CI on `master`.\n\n##
-  2.6.2\n\n * Build the Bloom filters that `bloomFilter` asks for. The bits per key
-  were\n   passed to `rocksdb_filterpolicy_create_bloom_full` as an integer, which
-  is\n   what RocksDB took until 6.23; since 6.24 the function takes a `double`. An\n
-  \  integer and a `double` travel in different registers, so RocksDB read\n   something
-  else as the bits per key and built no filters: table files had\n   `filter block
-  size=0`, and a lookup of an absent key read a data block in\n   every file that
-  could hold it. Nothing failed, and no test noticed. In a\n   measurement with 2,600,000
-  keys, such a lookup took about 5.5 microseconds\n   without the filters and 1.5
-  with them.\n\n   The function is now imported with the `capi` calling convention,
-  through a\n   stub compiled against `rocksdb/c.h`, so the C compiler passes the
-  argument\n   as the installed RocksDB declares it, before or after 6.24. The headers\n
-  \  were already needed to install RocksDB for development; they are now\n   needed
-  to build this package too.\n\n   Databases opened with `bloomFilter` start building
-  filters when they are\n   opened with this version: for the table files written
-  from then on, at\n   about 1.25 bytes per key. Files written before have none until
-  compaction\n   rewrites them.\n * Pass the error pointer that `rocksdb_approximate_sizes`
-  takes since RocksDB\n   6.16. `approximateSize` called it with one argument too
-  few, leaving RocksDB\n   to read a pointer that was never passed, and to write an
-  error message\n   through it if the call failed. It now throws an `IOError` on failure.\n
-  * Both were found by comparing every foreign import with the `rocksdb/c.h` of\n
-  \  RocksDB 11.1: the other 70 match.\n * Tests that table files have filters when
-  asked for and not otherwise, and\n   of `approximateSize`, which had none.\n\n##
-  2.6.1\n\n * Documentation, lots of it, with detailed explanations.\n\n## 2.6.0\n\n
-  * Add `multiGet` and `multiGetCF`, which read the values of many keys in\n   one
-  call to RocksDB's `MultiGet`.\n * Add `blockCacheSize` to `Config`: the bytes of
-  a least-recently-used block\n   cache shared by the database and all its column
-  families. Without it\n   RocksDB gives each column family its own default cache,
-  of 32 MiB in\n   RocksDB 8.\n * Add `cacheIndexAndFilterBlocks` to `Config`, to
-  keep the index and filter\n   blocks of a column family in the block cache, at high
-  priority, with\n   those of level 0 pinned, instead of in memory outside the cache
-  for every\n   open file.\n * Stop leaking the block-based table options of every
-  database and column\n   family opened with a Bloom filter.\n\n## 2.5.0\n\n * Add
-  the `EstimateTableReadersMem`, `CurSizeAllMemTables` and\n   `BlockCacheUsage` properties,
-  and `PropertyName` for any other property by\n   its name.\n * Add `getPropertyCF`
-  to read a property of a column family.\n * Add `maxTotalWalSize` (`max_total_wal_size`)
-  to `Config`, to bound the\n   write-ahead log.\n * Add `createMissingColumnFamilies`
-  (`create_missing_column_families`) to\n   `Config`, to add column families to an
-  existing database.\n * Destroy the handle of the default column family when `withDBCF`
-  opens an\n   existing database. It was leaked, and RocksDB built with assertions\n
-  \  aborted when the database was closed.\n\n## 2.4.0\n\n * Add `writeBufferSize`
-  (`write_buffer_size`) and `dbWriteBufferSize`\n   (`db_write_buffer_size`) to `Config`,
-  to bound memtable memory.\n\n## 2.3.1\n\n * Do not call next/prev on invalid iterators
-  (fixes assertion failure).\n\n## 2.3.0\n\n * Remove UnliftIO and remain in IO monad.\n\n##
-  2.2.0\n\n * Move Iterator module to plain IO.\n * Properly manage read options in
-  createSnapshot.\n * Add nix flake for development.\n * API allows manual database
-  lifecycle management.\n\n## 2.1.7\n\n * Simplify author name.\n\n## 2.1.6\n\n *
-  Refactor memory use further.\n * Improve tests.\n\n## 2.1.5\n\n * Fix errors not
-  releasing memory.\n\n## 2.1.4\n\n * Add ResourceT support for snapshots and iterators.\n\n##
-  2.1.3\n\n * Correct bug where database was ignoring prefix length config.\n\n\n##
-  2.1.2\n\n * Correct bug when opening database with column families.\n\n\n## 2.1.1\n\n
-  * Expose ColumnFamily type.\n \n\n## 2.1.0\n\n * Add support for column families.\n\n\n##
-  2.0.0\n\n * Fork into a different project\n * Rewrite most of the code to make it
-  faster and easier to use\n * Remove many features that I don't need or want to maintain\n\n\n##
-  1.0.1\n\n * Add support for UTF-8 characters in a database's path\n\n\n## 1.0.0\n\n
-  * First version by Serokell\n\n\n## 0.3x.0\n\n * ResourceT is no longer compulsory\n\n\n##
-  0.2.0\n\n * requires LevelDB v1.7\n * support for filter policy (LevelDB v1.5),
-  either custom or using the built-in\n   bloom filter implementation\n * write batch
-  values no longer require a `memcpy` to be early-finalizer-safe\n   (introduced in
-  0.1.1)\n\n\n## 0.1.0\n\n * memory (foreign pointers) is managed through\n   [ResourceT](http://hackage.haskell.org/package/resourcet).
-  Note that this\n   requires to lift monadic actions inside the `MonadResource` monad,
-  see the\n   examples.\n * links against shared library (LevelDB v1.3 or higher)\n
-  * LevelDB 1.3 API fully supported (including custom comparators, excluding\n   custom
-  environments)\n\n\n## 0.0.x\n\n * experimental releases\n"
+changelog: |
+  ## 2.9.0 - 2026-12-15
+
+  ### Added
+
+  - `flake.nix`: the package, whose build runs the tests, and a development
+    shell (`nix develop`) for Cabal. It replaces the flake of haskell.nix.
+
+  ### Changed
+
+  - The lower bound of `base` is 4.14 (GHC 8.10), which the sources need.
+  - The documentation check passes: `Database.RocksDB` now exports the types
+    of the C handles (`RocksDB`, `Options`, `WriteOpts` and the `L...` types
+    they point to), so the pages link them.
+  - The tests run in a fifth of the time: a property runs 10 cases, where the
+    properties against a `Map` ran 50, and the edges that the cases met by
+    chance are examples. Redundant tests are gone, and the test of
+    `totalOrderSeek` reads from a table file, where the flag made no
+    difference in memory.
+
+  ### Removed
+
+  - `destroy` and `repair` of `Database.RocksDB`, with their bindings
+    `c_rocksdb_destroy_db` and `c_rocksdb_repair_db`: they took the `Options` of
+    the C API, which no exported function makes, so nobody could call them.
+  - The iterator functions that predate `withSnapshot` and `withIterConfig`:
+    `withIterSnap`, `withIterSnapCF`, `createIterator`, `createIteratorSnap`,
+    `destroyIterator` and `destroyReadOpts`. Read through the `DB` that
+    `withSnapshot` gives, with `withIter`; for bounds, or to manage an iterator
+    by hand, use `withIterConfig` and `createIteratorConfig`.
+  - `withOptions`, `withOptionsCF` and `cIntToInt` of the hidden
+    `Database.RocksDB.Internal`, and four bindings of the hidden
+    `Database.RocksDB.C` that nothing called: `c_rocksdb_drop_column_family`,
+    `c_rocksdb_filterpolicy_destroy`, `c_rocksdb_slicetransform_destroy` and
+    `c_rocksdb_writebatch_clear`.
+
+  ## 2.8.1
+
+  ### Added
+
+  - Table files written outside a database and taken in whole: `withSstFile`
+    and `sstPut` write one from keys in rising order, and `ingestFiles` and
+    `ingestFilesCF` hand files to a database, moved or copied, all or none
+    (`rocksdb_sstfilewriter_*` and `rocksdb_ingest_external_file` of the C
+    API). A load of millions of sorted keys then costs one sequential write,
+    on as many threads as there are files, with no log, no memtable and no
+    compaction. A file has the default options of RocksDB and no Bloom
+    filter.
+
+  ### Changed
+
+  - CI runs through the workflow that the Haskell packages of jprupp share in
+    [jprupp/tools](https://github.com/jprupp/tools), with the check of
+    `stack.yaml` for local paths (`check-stack-paths`) and the cache of the
+    Nix build kept per release of nixpkgs.
+  - `scripts/reject-local-path-deps.sh` is gone: `check-stack-paths`, from
+    jprupp/tools, replaces it.
+
+  ## 2.8.0
+
+   * `maxBackgroundJobs`, a new field of `Config`: how many threads RocksDB may
+     use at once to flush memtables and to compact files, where its default is
+     two, one of each. A database that has a backlog of compactions, after a
+     bulk load for instance, works through it with one thread unless it is
+     given more. More threads only help where the disk and the cores have room
+     for them: a compaction that already waits for a slow disk is not made
+     faster by a second one, and both take from the reads.
+   * `partitionIndexAndFilters`, another new field of `Config`: the index and
+     the filter of each table file are written in pieces of 4 KiB under a small
+     index of their own. Each is otherwise one block that grows with the file,
+     megabytes for a file of 64 MiB with a filter, and a database that has more
+     of them than its block cache holds loads and drops them at nearly every
+     lookup. Measured on a database of 1.6 TB with a cache of 1 GiB: the cache
+     held the index and filter of 400 of 32,000 files and three megabytes of
+     data, and a lookup took 0.8 ms of processor time on an idle disk. With
+     pieces, a lookup loads the two that it needs. It applies to files written
+     from then on; existing files keep their layout until compacted.
+   * `compactRange` writes again every table file of a range of keys, those of
+     the last level included, so that the files a database already has get the
+     layout of its present `Config`: a Bloom filter, or
+     `partitionIndexAndFilters`. RocksDB's own compactions rarely reach the
+     last level, where most of the data is.
+   * Many entries of an iterator in one foreign call. `iterNext` and `iterPrev`
+     can wait for the disk, so each is a call for which the Haskell thread
+     gives up its capability and has to get one back, and a scan made one for
+     every entry. `iterChunk` walks the iterator in C, in a small function
+     that now comes with the package (`cbits/rocksdb_haskell.c`), and returns
+     up to 256 entries or 1 MiB from one call, forwards or backwards, within a
+     prefix if one is given, with a flag that tells whether more follow. A
+     `ChunkConfig` sets those limits. `iterEntries`, `iterEntriesBack`,
+     `iterEntriesPrefix` and `iterEntriesPrefixBack` are short forms for a
+     known number of entries. All of them leave the iterator on the first
+     entry that they did not return, respect the bounds of an `IterConfig`,
+     and throw if the iterator stopped at an error. The single steps are
+     unchanged.
+
+     Seconds for every thread to read 200,000 entries of 52 bytes, on four
+     capabilities and four cores (`stack bench`):
+
+     | Scan                                  | 1 thread | 16 threads |
+     | ------------------------------------- | -------- | ---------- |
+     | Single steps, loop not tail recursive | 0.78     | 3.9        |
+     | Single steps, loop tail recursive     | 0.090    | 0.50       |
+     | Chunks of 256 entries                 | 0.048    | 0.25       |
+
+     With all 24 hardware threads of the machine free, the sixteen threads
+     took 4.4, 0.83 and 0.12 seconds: threads inside the call hold no
+     capability, so chunks gain more where there are more cores than
+     capabilities. The first row is a loop that returns its list with
+     `(entry :) <$> go`; the run-time system walks the stack at every such
+     call, and that loop leaves a frame on it for every entry.
+   * A large batch in a few foreign calls. `write` hands RocksDB the
+     operations of a batch one call at a time, each a call for which the
+     Haskell thread gives up its capability and has to get one back. For the
+     65,000 keys of a Bitcoin block that was more than half of the time of
+     the batch, and nearly all of it in a program whose other threads were
+     busy. `writePacked` takes the batch as chunks of packed records, and a
+     second function of `cbits/rocksdb_haskell.c` adds the operations of a
+     chunk to the batch in one call. The batch is then written as before:
+     atomically, with one write, however many chunks it came in.
+
+     `packOps` packs a list of `BatchOp` into a chunk. A program that
+     serialises its keys and values itself can write records straight into
+     its own buffers instead, with no `ByteString` for each: it leaves
+     `packedHeaderSize` bytes, serialises the key and the value after them,
+     and fills in the header with `pokePackedHeader` once the lengths are
+     known. Records are not aligned, so the next one starts where the last
+     one ended.
+
+     A chunk is checked in C before anything of it is used. One that is cut
+     short, that has a length reaching past its end, an operation that does
+     not exist or a delete with a value, makes `writePacked` throw, with
+     nothing written.
+
+     A record can also ask for a merge (`PackedMerge`), which is handed to
+     `rocksdb_writebatch_merge`.
+
+     The format is this package's own. It is not RocksDB's internal encoding
+     of a batch (`rocksdb_writebatch_create_from`), which would save a copy
+     and tie the binding to the insides of RocksDB.
+
+     Milliseconds to write a batch of 65,000 operations and 6 MB over four
+     column families, on four capabilities and four cores
+     (`stack bench rocksdb-haskell-jprupp:bench:batch`):
+
+     | Way to write the batch                    | Alone | Next to 8 busy threads |
+     | ----------------------------------------- | ----- | ---------------------- |
+     | `write`: a call for each operation        | 48    | 420                    |
+     | `writePacked`, with `packOps` in the time | 28    | 115                    |
+     | `writePacked`, chunks packed beforehand   | 22    | 28                     |
+
+     All three end with the same write, of about 20 ms. Alone, the calls of
+     `write` cost 400 ns an operation. Next to threads that compute, the
+     thread waits for a capability after each of its 65,000 calls. With all
+     24 hardware threads of the machine free, that took `write` 1,160 ms,
+     and packed chunks 31.
+   * Merge records and merge operators. A merge record is a third kind of
+     write, next to a put and a delete: it says how a value changes, and
+     RocksDB stores it without reading the value. The merge operator of the
+     column family works out the value when the key is read, and when a
+     compaction brings the records and the value together. A program that
+     adds to counters or to lists by the thousand no longer reads each one
+     first.
+     - `mergeOperator`, a new field of `Config`, gives a column family its
+       operator, or the default one when it is in the `Config` of the
+       database. `UInt64Add` is RocksDB's own, for counters. `MergeFunctions`
+       makes one of a name and the addresses of two C functions, a full merge
+       and a partial merge, with the types `FullMerge` and `PartialMerge`.
+       They are C functions because RocksDB calls them from its own threads;
+       `cbits/rocksdb_haskell.h` says what they must do, and a third function
+       of `cbits/rocksdb_haskell.c` makes the operator around them.
+     - `Merge` and `MergeCF` are new constructors of `BatchOp`, written by
+       `write` and packed by `packOps` as `PackedMerge` records. `merge` and
+       `mergeCF` write one record. Code that matches on every `BatchOp` has
+       two more cases.
+     - `get`, `multiGet`, iterators and chunks return merged values, and
+       need no change.
+     - A column family with merge records must be given its operator by
+       every program that opens the database. RocksDB 11.1 opens it without:
+       it then drops the merge records that are still in the write-ahead
+       log, with no error, and a read of a key with a value under merge
+       records crashes the process. The README has the whole table.
+   * `flush` writes the memtable of a column family to a table file and waits
+     for it, and `disableAutoCompactions`, a new field of `Config`, stops
+     RocksDB from compacting a column family in the background. They are for
+     tests and benchmarks that need data in table files, a file for each
+     flush, and for bulk loads that end with `compactRange`.
+   * The `Config` record has new fields, so code that builds one without `def`
+     has to set them; code that starts from `def` needs no change. This is why
+     the version is 2.8.0 and not 2.7.2.
+
+  ## 2.7.1
+
+   * Documentation and tests only; the library behaves as in 2.7.0.
+   * The documentation of `prefixSameAsStart` was wrong on one point and silent
+     on another. It said that the option does nothing after `iterFirst` or
+     `iterLast`: it does, the iterator stays within the prefix of the key that
+     it finds there. And it did not say that every key, sought or stored, has
+     to be at least as long as the `prefixLength`: RocksDB takes the prefix of
+     a key without checking its length, and reads past the end of a shorter
+     one. Both are now in the Haddock and in the README, and the first has
+     tests.
+
+  ## 2.7.0
+
+   * Bounded iterators. `withIterConfig` creates an iterator that RocksDB itself
+     stops, as an `IterConfig` says: at a `lowerBound` or an `upperBound`, or at
+     the end of the prefix that it was sent to, with `prefixSameAsStart`. Until
+     now a scan of a range could only stop by reading the first key past it,
+     and when the keys past it had been deleted, RocksDB stepped over the marker
+     of every one to find that key. A scan of an empty range followed by 20,000
+     deleted keys took 2,600 microseconds; with an upper bound it takes 2.5.
+     `prefixUpperBound` gives the bound that ends a prefix, and
+     `createIteratorConfig` manages such an iterator by hand.
+   * `totalOrderSeek`, also in `IterConfig`, walks every key in order in a
+     database that has a `prefixLength`, where a plain iterator only promises
+     the keys of one prefix.
+   * The `DB` record has a new field, `snapshot`, with the snapshot that its
+     read options read from. Code that builds a `DB` by hand has to set it;
+     code that gets one from `withDB`, `withDBCF` or `withSnapshot` needs no
+     change. This is why the version is 2.7.0 and not 2.6.5.
+
+  ## 2.6.4
+
+   * Iterators read rows about three times faster. `iterValid`, `iterKey` and
+     `iterValue` now reach RocksDB through unsafe foreign calls. The three only
+     read what the iterator already holds, and reading one row with `iterEntry`
+     and `iterNext` makes five of them; as safe calls each cost about 0.4
+     microseconds. Walking 700,000 rows took 2.8 microseconds a row before and
+     0.8 after. The calls that move an iterator, which can read from disk, are
+     safe calls as before.
+
+  ## 2.6.3
+
+   * Documentation only; the library behaves as in 2.6.2.
+   * References in the Haddock that named both a type and its constructor, such
+     as `DB` and `Config`, now say that they mean the type, and two that named
+     nothing in scope are fixed: the documentation builds without warnings about
+     ambiguous or unresolved identifiers.
+   * The documentation of `withIter` said to set a snapshot in the read options,
+     which the API has no way to do. It now says how: create the iterator from
+     the `DB` that `withSnapshot` provides.
+   * Remove an unused import.
+   * The test suite grows from 17 tests to 51. It now covers deletes, batches,
+     `withSnapshot`, iteration backwards, empty keys and values, binary data,
+     and the errors of opening a database, none of which had a test. Six of the
+     tests are QuickCheck properties that compare the database with a `Map`
+     after random writes. The suite also compiles without warnings.
+   * A badge in the README shows the state of CI on `master`.
+
+  ## 2.6.2
+
+   * Build the Bloom filters that `bloomFilter` asks for. The bits per key were
+     passed to `rocksdb_filterpolicy_create_bloom_full` as an integer, which is
+     what RocksDB took until 6.23; since 6.24 the function takes a `double`. An
+     integer and a `double` travel in different registers, so RocksDB read
+     something else as the bits per key and built no filters: table files had
+     `filter block size=0`, and a lookup of an absent key read a data block in
+     every file that could hold it. Nothing failed, and no test noticed. In a
+     measurement with 2,600,000 keys, such a lookup took about 5.5 microseconds
+     without the filters and 1.5 with them.
+
+     The function is now imported with the `capi` calling convention, through a
+     stub compiled against `rocksdb/c.h`, so the C compiler passes the argument
+     as the installed RocksDB declares it, before or after 6.24. The headers
+     were already needed to install RocksDB for development; they are now
+     needed to build this package too.
+
+     Databases opened with `bloomFilter` start building filters when they are
+     opened with this version: for the table files written from then on, at
+     about 1.25 bytes per key. Files written before have none until compaction
+     rewrites them.
+   * Pass the error pointer that `rocksdb_approximate_sizes` takes since RocksDB
+     6.16. `approximateSize` called it with one argument too few, leaving RocksDB
+     to read a pointer that was never passed, and to write an error message
+     through it if the call failed. It now throws an `IOError` on failure.
+   * Both were found by comparing every foreign import with the `rocksdb/c.h` of
+     RocksDB 11.1: the other 70 match.
+   * Tests that table files have filters when asked for and not otherwise, and
+     of `approximateSize`, which had none.
+
+  ## 2.6.1
+
+   * Documentation, lots of it, with detailed explanations.
+
+  ## 2.6.0
+
+   * Add `multiGet` and `multiGetCF`, which read the values of many keys in
+     one call to RocksDB's `MultiGet`.
+   * Add `blockCacheSize` to `Config`: the bytes of a least-recently-used block
+     cache shared by the database and all its column families. Without it
+     RocksDB gives each column family its own default cache, of 32 MiB in
+     RocksDB 8.
+   * Add `cacheIndexAndFilterBlocks` to `Config`, to keep the index and filter
+     blocks of a column family in the block cache, at high priority, with
+     those of level 0 pinned, instead of in memory outside the cache for every
+     open file.
+   * Stop leaking the block-based table options of every database and column
+     family opened with a Bloom filter.
+
+  ## 2.5.0
+
+   * Add the `EstimateTableReadersMem`, `CurSizeAllMemTables` and
+     `BlockCacheUsage` properties, and `PropertyName` for any other property by
+     its name.
+   * Add `getPropertyCF` to read a property of a column family.
+   * Add `maxTotalWalSize` (`max_total_wal_size`) to `Config`, to bound the
+     write-ahead log.
+   * Add `createMissingColumnFamilies` (`create_missing_column_families`) to
+     `Config`, to add column families to an existing database.
+   * Destroy the handle of the default column family when `withDBCF` opens an
+     existing database. It was leaked, and RocksDB built with assertions
+     aborted when the database was closed.
+
+  ## 2.4.0
+
+   * Add `writeBufferSize` (`write_buffer_size`) and `dbWriteBufferSize`
+     (`db_write_buffer_size`) to `Config`, to bound memtable memory.
+
+  ## 2.3.1 and earlier
+
+  The changes of the Serokell and LevelDB years (versions 0.0.x to 2.3.1) are in the git history.
 changelog-type: markdown
 description: |
   # rocksdb-haskell-jprupp
@@ -258,198 +366,77 @@ description: |
   [license]: https://github.com/jprupp/rocksdb-haskell/blob/master/LICENSE
   [license-badge]: https://img.shields.io/badge/license-BSD--3--Clause-blue.svg
 
-  Haskell bindings to [RocksDB](https://rocksdb.org), the embedded persistent
-  key-value store. The package on Hackage is `rocksdb-haskell-jprupp`; the module
-  to import is `Database.RocksDB`.
+  Haskell bindings to [RocksDB](https://rocksdb.org), an embedded key-value store:
+  a library, not a server, that keeps sorted keys and values in files on local
+  disk. Use it when SQLite's relational model is more than you need and an
+  in-memory map is not durable or big enough. The package on Hackage is
+  `rocksdb-haskell-jprupp`; the module to import is `Database.RocksDB`.
 
-  The bindings follow the RocksDB C API closely. On top of it they add
-  bracket-style resource management, so that databases, snapshots and iterators
-  are always released, even when an exception is thrown.
+  The functions follow the RocksDB C API closely, so RocksDB's own documentation
+  and tuning guides apply. On top of that the bindings add:
 
-  - [API documentation](https://hackage.haskell.org/package/rocksdb-haskell-jprupp)
-  - [Changelog](https://github.com/jprupp/rocksdb-haskell/blob/master/CHANGELOG.md)
-  - [Report a bug](https://github.com/jprupp/rocksdb-haskell/issues)
+  - **Scoped resources.** Databases, snapshots and iterators are freed when their
+    block ends, even on an exception (`withDB`, `withSnapshot`, `withIter`).
+  - **Plain `IO`, strict `ByteString`s.** No monad transformers; serialize keys
+    and values yourself, or use [rocksdb-query](https://github.com/jprupp/rocksdb-query).
+  - **No crashes in C** from misusing an iterator: the Haskell side checks first.
+  - **Bounded memory.** The settings that cap RocksDB's memory are fields of
+    `Config`.
+  - **Fast bulk paths.** `iterChunk` reads many entries, and `writePacked` writes
+    a large batch, in one foreign call each.
 
-  ## Contents
+  The Haskoin Bitcoin indexer, which keeps hundreds of gigabytes in RocksDB and
+  reads them from many threads, shaped the library. It began as a fork of
+  [leveldb-haskell](https://github.com/kim/leveldb-haskell) and of earlier
+  RocksDB bindings (see [AUTHORS](https://github.com/jprupp/rocksdb-haskell/blob/master/AUTHORS)).
 
-  - [Why these bindings](#why-these-bindings)
-  - [Design principles](#design-principles)
-  - [Features](#features)
-  - [Installation](#installation)
+  Links: [API documentation](https://hackage.haskell.org/package/rocksdb-haskell-jprupp),
+  [changelog](https://github.com/jprupp/rocksdb-haskell/blob/master/CHANGELOG.md),
+  [issues](https://github.com/jprupp/rocksdb-haskell/issues).
+
+  - [Install](#install)
   - [Quick start](#quick-start)
-  - [Tutorial: an event log](#tutorial-an-event-log)
   - [Concepts](#concepts)
   - [Usage guide](#usage-guide)
   - [Configuration](#configuration)
-  - [Module overview](#module-overview)
   - [Things to watch out for](#things-to-watch-out-for)
+  - [Modules](#modules)
   - [Development](#development)
-  - [Related projects](#related-projects)
-  - [License](#license)
 
-  ## Why these bindings
+  ## Install
 
-  RocksDB is a storage engine: a library that keeps sorted keys and values in
-  files on local disk, with fast writes, fast point lookups and fast ordered
-  scans. There is no server to run. It is what you reach for when SQLite's
-  relational model is more than you need, and an in-memory map is not durable or
-  big enough.
-
-  These bindings exist because the Haskoin Bitcoin indexer needed them. It keeps
-  the whole Bitcoin block chain indexed by address, transaction and block, which
-  is hundreds of gigabytes, and serves queries from many threads while new
-  blocks are written. That use shaped the library:
-
-  - it must be safe to share one database between many threads;
-  - resources must never leak, because the process runs for a long time;
-  - memory outside the Haskell heap must be boundable, because RocksDB's defaults
-    let it grow with the size of the database;
-  - the hot paths, such as reading many keys at once, must cost as little as the
-    C API allows.
-
-  The library is a fork of `leveldb-haskell` and of earlier RocksDB bindings,
-  maintained as `rocksdb-haskell-jprupp`.
-
-  ## Design principles
-
-  - **Stay close to the C API.** Functions map nearly one to one to RocksDB's C
-    functions, so RocksDB's own documentation and tuning guides apply directly.
-    Conveniences such as typed keys live in separate libraries
-    ([rocksdb-query](https://github.com/jprupp/rocksdb-query)). The two
-    exceptions are `iterChunk`, which walks an iterator, and `writePacked`,
-    which fills a batch, each in a C function of this package: the cost they
-    remove is that of calling C from Haskell.
-  - **Scope every resource.** Databases, snapshots and iterators are C objects
-    that must be freed once and never touched again. `withDB`, `withSnapshot` and
-    `withIter` free them when their block ends, even on an exception.
-  - **Plain `IO`.** No monad transformer constraints. Lift into your own monad
-    with `liftIO`.
-  - **Bytes in, bytes out.** Keys and values are strict `ByteString`s, which is
-    what RocksDB stores. How you serialize them is your choice.
-  - **Don't crash in C.** RocksDB crashes the process if you misuse an iterator.
-    The Haskell side checks first and turns those cases into no-ops or
-    `Nothing`.
-  - **Expose what bounds memory.** The few settings that turn RocksDB's memory
-    use into a fixed budget are first-class fields of `Config`.
-
-  ## Features
-
-  | Area           | What you get                                                                   |
-  | -------------- | ------------------------------------------------------------------------------ |
-  | Basic access   | `get`, `put`, `delete` on strict `ByteString` keys and values                  |
-  | Batches        | Atomic `write` of many puts and deletes, across column families                |
-  | Packed batches | A batch of any size handed to RocksDB in a few foreign calls, from your buffers |
-  | Merges         | Change a value without reading it: merge records, and a merge operator in C    |
-  | Multi-get      | `multiGet` reads many keys in one call to RocksDB's `MultiGet`                 |
-  | Column families| Open a database with several independent key spaces; add new ones on open     |
-  | Snapshots      | Consistent point-in-time reads across many queries and iterators               |
-  | Iterators      | Ordered scans, forwards and backwards, optionally pinned to a snapshot         |
-  | Bounds         | Iterators that stop at a key or at the end of a prefix, without reading past it |
-  | Chunks         | Hundreds of entries from one foreign call, in either direction, within a prefix |
-  | Tuning         | Bloom filters, fixed-length prefix extractor, shared LRU block cache           |
-  | Limits         | Memtable and WAL size limits, open file limit                                  |
-  | Administration | Properties (memory use, statistics, SST files), approximate sizes, destroy, repair |
-
-  ### What is not included
-
-  - No transactions (`TransactionDB`, `OptimisticTransactionDB`), TTL
-    databases, backups or checkpoints.
-  - No merge operators written in Haskell: RocksDB calls a merge operator
-    from its own threads, so it is a C function.
-  - No `DeleteRange` or `SingleDelete`.
-  - No custom comparators: keys always sort by their bytes.
-
-  Pull requests that add bindings for these are welcome.
-
-  ## Installation
-
-  ### System library
-
-  You need the RocksDB C library and its headers.
+  You need the RocksDB C library and its headers (the headers too: the package's
+  C code and the Bloom filter binding are compiled against `rocksdb/c.h`).
 
   ```sh
-  # Debian and Ubuntu
-  sudo apt-get install librocksdb-dev
-
-  # Fedora
-  sudo dnf install rocksdb-devel
-
-  # macOS with Homebrew
-  brew install rocksdb
-
-  # Nix
-  nix-shell -p rocksdb
+  sudo apt-get install librocksdb-dev    # Debian, Ubuntu
+  sudo dnf install rocksdb-devel         # Fedora
+  brew install rocksdb                   # macOS
+  nix-shell -p rocksdb                   # Nix
   ```
-
-  The library links against `-lrocksdb`. If RocksDB is installed in a
-  non-standard place, pass its directories with `--extra-include-dirs` and
-  `--extra-lib-dirs` (Cabal or Stack).
-
-  The headers are needed to build, not only the library: the binding of the
-  Bloom filter policy is compiled against `rocksdb/c.h`, because RocksDB changed
-  the type of its argument in 6.24 and the header says which one is installed.
-
-  ### Check the library is found
-
-  ```sh
-  ls /usr/include/rocksdb/c.h        # or $(brew --prefix)/include/rocksdb/c.h
-  pkg-config --modversion rocksdb    # prints the installed version, if registered
-  ```
-
-  ### Step by step with Stack
-
-  1. Install [Stack](https://docs.haskellstack.org/) and the RocksDB library
-     (above).
-  2. Create a project:
-
-     ```sh
-     stack new rocks-demo simple
-     cd rocks-demo
-     ```
-
-  3. Add `rocksdb-haskell-jprupp`, `bytestring` and `data-default` to
-     `build-depends` in `rocks-demo.cabal`.
-  4. Put the [quick start](#quick-start) program in `src/Main.hs` and run it:
-
-     ```sh
-     stack run
-     ```
-
-     It creates a database in `/tmp/example` and prints what it reads back.
 
   If the build fails with `cannot find -lrocksdb` or `rocksdb/c.h: No such file`,
-  the C library is not where the compiler looks. Install the development package,
-  or pass `--extra-include-dirs` and `--extra-lib-dirs`.
+  RocksDB is not where the compiler looks: pass its directories with
+  `--extra-include-dirs` and `--extra-lib-dirs` (Cabal or Stack).
 
-  ### With Cabal
-
-  ```cabal
-  build-depends:
-      base
-    , bytestring
-    , data-default
-    , rocksdb-haskell-jprupp
-  ```
-
-  `data-default` gives you `def` for the default `Config`.
-
-  ### With Stack
-
-  The package is in Stackage nightly snapshots. If your resolver does not have
-  it, or has an older version, add it to `stack.yaml`:
+  Then add `rocksdb-haskell-jprupp` to `build-depends` of your project, and
+  `data-default`, which gives you `def` for the default `Config`. If your Stack
+  snapshot lacks the package, add it to `stack.yaml`:
 
   ```yaml
   extra-deps:
     - rocksdb-haskell-jprupp-2.8.1
   ```
 
-  With `stack --nix`, add RocksDB to the Nix packages:
+  With `stack --nix`, add `rocksdb` to the `nix: packages:` list.
 
-  ```yaml
-  nix:
-    packages:
-      - rocksdb
-  ```
+  ### What is not included
+
+  No transactions (`TransactionDB`, `OptimisticTransactionDB`), TTL databases,
+  backups, checkpoints, `DeleteRange`, `SingleDelete` or custom comparators (keys
+  sort by their bytes). Merge operators cannot be written in Haskell: RocksDB
+  calls them from its own threads, so they are C functions. Pull requests that
+  add bindings are welcome.
 
   ## Quick start
 
@@ -483,127 +470,24 @@ description: |
         loop
   ```
 
-  ## Tutorial: an event log
-
-  This builds a small append-only event log, to show how a RocksDB schema is
-  designed around sorted keys.
-
-  ### 1. Design the keys
-
-  RocksDB sorts keys by their bytes. Records read together should therefore sort
-  together. Events are read per user and in time order, so the key is the user
-  followed by a big-endian timestamp, which sorts numerically:
-
-  ```haskell
-  {-# LANGUAGE OverloadedStrings #-}
-
-  import Data.ByteString (ByteString)
-  import qualified Data.ByteString as B
-  import qualified Data.ByteString.Builder as BB
-  import qualified Data.ByteString.Lazy as BL
-  import Data.Word (Word64)
-
-  eventKey :: ByteString -> Word64 -> ByteString
-  eventKey user time =
-    BL.toStrict . BB.toLazyByteString $
-      BB.byteString user <> BB.char7 '/' <> BB.word64BE time
-  ```
-
-  ### 2. Write atomically
-
-  An event and a per-user counter must stay consistent, so they go in one batch:
-
-  ```haskell
-  import Database.RocksDB
-
-  logEvent :: DB -> ByteString -> Word64 -> ByteString -> Int -> IO ()
-  logEvent db user time payload count =
-    write db
-      [ Put (eventKey user time) payload,
-        Put ("count/" <> user) (BL.toStrict (BB.toLazyByteString (BB.intDec count)))
-      ]
-  ```
-
-  If the program dies halfway, either both writes are there or neither is.
-
-  ### 3. Read a range with an iterator
-
-  All events of a user sort together, so one seek and a short scan read them:
-
-  ```haskell
-  eventsOf :: DB -> ByteString -> IO [ByteString]
-  eventsOf db user = withIter db $ \it -> do
-    let prefix = user <> "/"
-    iterSeek it prefix
-    let go acc = do
-          mkv <- iterEntry it
-          case mkv of
-            Just (k, v) | prefix `B.isPrefixOf` k -> iterNext it >> go (v : acc)
-            _ -> return (reverse acc)
-    go []
-  ```
-
-  A list of thousands of events is read faster in chunks: see
-  [Reading many entries in one call](#reading-many-entries-in-one-call).
-
-  ### 4. Read consistently with a snapshot
-
-  If another thread logs events while you read the counter and then the events,
-  the two can disagree. Read both through a snapshot:
-
-  ```haskell
-  report :: DB -> ByteString -> IO (Maybe ByteString, [ByteString])
-  report db user = withSnapshot db $ \snap ->
-    (,) <$> get snap ("count/" <> user) <*> eventsOf snap user
-  ```
-
-  ### 5. Tune for size
-
-  Once the log holds millions of events, open it with a memory budget and a Bloom
-  filter for faster point lookups:
-
-  ```haskell
-  let cfg =
-        def
-          { createIfMissing = True,
-            bloomFilter = True,
-            maxFiles = Just 1000,
-            blockCacheSize = Just (512 * 1024 * 1024),
-            cacheIndexAndFilterBlocks = True
-          }
-  ```
-
   ## Concepts
 
-  ### The database handle
-
-  `withDB` and `withDBCF` open a database, pass a `DB` to your function, and close
-  it when the function returns or throws. The `DB` must not escape that function.
-  It is safe to use from many threads at the same time.
-
-  ### Keys and values
-
-  Keys and values are strict `ByteString`s. RocksDB sorts keys by their bytes,
-  which is the order iterators walk them in. To store Haskell types, serialize
-  them yourself, or use [rocksdb-query](https://github.com/jprupp/rocksdb-query).
-
-  ### Column families
-
-  A database can hold several key spaces called column families, each with its
-  own configuration. Functions ending in `CF` act on a given column family; the
-  others act on the default one. The handles are in `columnFamilies db`, in the
-  order you listed them when opening.
-
-  ### Snapshots
-
-  `withSnapshot db f` passes `f` a `DB` that reads from a frozen view of the
-  database. Reads and iterators through it do not see later writes. Writes
-  through it still go to the live database.
-
-  ### Errors
-
-  Failures reported by RocksDB are thrown as `IOError` (built with `userError`).
-  The message starts with the operation, such as `put: ...` or `open: ...`.
+  - **The `DB` handle.** `withDB` and `withDBCF` open a database, pass a `DB` to
+    your function and close it when the function returns or throws. The `DB` must
+    not escape that function. It is safe to use from many threads at once.
+  - **Keys and values** are strict `ByteString`s. RocksDB sorts keys by their
+    bytes, which is the order iterators walk them in, so design keys so that
+    records read together sort together (a user, then a big-endian timestamp).
+  - **Column families** are independent key spaces of one database, each with its
+    own configuration. Functions ending in `CF` act on a given column family; the
+    others act on the default one. The handles are in `columnFamilies db`, in the
+    order you listed them when opening.
+  - **Snapshots.** `withSnapshot db f` passes `f` a `DB` that reads from a frozen
+    view of the database: reads and iterators through it do not see later
+    writes. Writes through it still go to the live database.
+  - **Errors** reported by RocksDB are thrown as `IOError` (from `userError`),
+    with a message that starts with the operation, such as `put: ...` or
+    `open: ...`.
 
   ## Usage guide
 
@@ -617,7 +501,7 @@ description: |
     write db [PutCF users "bob" "...", DelCF orders "1234"]
   ```
 
-  On an empty directory, `withDBCF` creates the database and all the column
+  On an empty directory, `withDBCF` creates the database and all its column
   families. On an existing database, RocksDB needs every column family that
   exists to be listed. To add a new one, list it and set
   `createMissingColumnFamilies = True` in the database `Config`.
@@ -631,15 +515,14 @@ description: |
     withIter snap $ \it -> iterFirst it >> iterEntry it >>= print
   ```
 
-  When the snapshot's lifetime does not fit a scope, use `createSnapshot` and
-  `releaseSnapshot`. `withIterSnap` and `withIterSnapCF` iterate over a raw
-  `Snapshot`.
+  When a snapshot's lifetime does not fit a scope, use `createSnapshot` and
+  `releaseSnapshot`.
 
   ### Iterators
 
-  An iterator starts out unpositioned. Move it with `iterFirst`, `iterLast` or
-  `iterSeek`, then step with `iterNext` and `iterPrev`. `iterKey`, `iterValue` and
-  `iterEntry` return `Nothing` once it moves past either end.
+  An iterator starts unpositioned. Move it with `iterFirst`, `iterLast` or
+  `iterSeek`, then step with `iterNext` and `iterPrev`. `iterKey`, `iterValue`
+  and `iterEntry` return `Nothing` once it moves past either end.
 
   ```haskell
   -- every key that starts with "user:"
@@ -654,23 +537,20 @@ description: |
     return users
   ```
 
-  `createIterator`, `createIteratorSnap` and `destroyIterator` manage iterators
-  by hand.
-
   ### Bounded iterators
 
   The scan above stops when it reads a key that does not start with `user:`.
-  RocksDB has to find that key first, and that can cost far more than the scan
-  itself. A deleted key is not gone: it leaves a marker that stays until
-  compaction drops it, and an iterator steps over every marker on its way to
-  the next key that is alive. If the keys after `user:` were a queue that has
-  been emptied, the scan reads the marker of every job that ever was in it.
+  RocksDB has to find that key first, which can cost far more than the scan. A
+  deleted key leaves a marker until compaction drops it, and an iterator steps
+  over every marker on its way to the next live key. If the keys after `user:`
+  were a queue that has been emptied, the scan reads the marker of every job that
+  was ever in it.
 
-  `withIterConfig` creates an iterator that RocksDB stops at a bound, without
-  looking past it:
+  `withIterConfig` makes an iterator that RocksDB stops at a bound, without
+  looking past it. The second argument is the column family, or `Nothing` for the
+  default one.
 
   ```haskell
-  -- every key that starts with "user:", and not one step further
   withIterConfig db Nothing def {upperBound = prefixUpperBound "user:"} $ \it -> do
     iterSeek it "user:"
     let go acc =
@@ -680,58 +560,43 @@ description: |
     go []
   ```
 
-  The second argument is the column family, or `Nothing` for the default one.
-  The `IterConfig` has four fields, all off in `def`:
+  `IterConfig` has four fields, all off in `def`:
 
-  | Field               | Type               | What it does                                                    |
-  | ------------------- | ------------------ | --------------------------------------------------------------- |
-  | `upperBound`        | `Maybe ByteString` | The iterator stays below this key; the key itself is outside     |
-  | `lowerBound`        | `Maybe ByteString` | The iterator does not go below this key; the key itself is inside |
-  | `prefixSameAsStart` | `Bool`             | The iterator stays within the prefix of the key it was sent to   |
-  | `totalOrderSeek`    | `Bool`             | See every key in order, in a database that has a `prefixLength`  |
+  | Field               | Type               | What it does                                                       |
+  | ------------------- | ------------------ | ------------------------------------------------------------------ |
+  | `upperBound`        | `Maybe ByteString` | the iterator stays below this key; the key itself is outside        |
+  | `lowerBound`        | `Maybe ByteString` | the iterator does not go below this key; the key itself is inside   |
+  | `prefixSameAsStart` | `Bool`             | the iterator stays within the prefix of the key it was sent to      |
+  | `totalOrderSeek`    | `Bool`             | see every key in order, in a database that has a `prefixLength`     |
 
   Which one to use:
 
   - **`upperBound`**, with `prefixUpperBound`, when each range gets its own
-    iterator. It needs nothing from the configuration of the database, and the
-    range can be any.
-  - **`prefixSameAsStart`** when one iterator is sent to many ranges, seek
-    after seek, which saves creating an iterator for each: the bound moves with
-    every `iterSeek`. It needs a `prefixLength` in the `Config`, and each range
-    has to be a whole prefix of that length. It also lets RocksDB use its
-    prefix filters to skip the files that have nothing for the prefix. Every
-    key, sought or stored, has to be at least as long as the prefix: see
-    [Things to watch out for](#things-to-watch-out-for).
-  - **`totalOrderSeek`** to walk a database that has a `prefixLength` from end
-    to end. Without it, an iterator there only promises the keys that share
-    the prefix of the key it was sent to.
+    iterator. It needs nothing from the database configuration, and the range can
+    be any.
+  - **`prefixSameAsStart`** when one iterator is sent to many ranges, seek after
+    seek: the bound moves with every `iterSeek`. It needs a `prefixLength` in the
+    `Config`, each range must be a whole prefix of that length, and every key,
+    sought or stored, must be at least that long (see
+    [Things to watch out for](#things-to-watch-out-for)). It also lets RocksDB use
+    its prefix filters to skip files.
+  - **`totalOrderSeek`** to walk a database that has a `prefixLength` from end to
+    end. Without it, an iterator there only promises the keys that share the
+    prefix of the key it was sent to.
   - **`withIter`** when what follows the range is alive, or when there is no
-    range. A bound costs a little when the iterator is created, and gains
-    nothing there.
+    range. A bound costs a little to create and gains nothing there.
 
-  How much it matters, in this package's own test: one live key, then 20,000
-  keys that were written and deleted, then another live key. A scan from just
-  after the first one, which finds nothing, in microseconds:
-
-  | Iterator                         | Time  |
-  | -------------------------------- | ----- |
-  | `withIter`                       | 2,600 |
-  | `withIterConfig` with an `upperBound` | 2.5 |
-
-  `createIteratorConfig` manages such an iterator by hand. It returns the
-  iterator together with the action that destroys it, which also frees the
-  bounds: RocksDB keeps pointers to them for as long as the iterator lives.
+  `createIteratorConfig` manages such an iterator by hand. It returns the iterator
+  with the action that destroys it, which also frees the bounds (RocksDB keeps
+  pointers to them while the iterator lives).
 
   ### Reading many entries in one call
 
-  `iterNext` may wait for the disk, so it is a foreign call of the kind that
-  lets other Haskell threads run meanwhile. For that, the thread gives up its
-  capability and has to get one back when the call returns. A scan that moves
-  one step at a time pays this for every entry, and under load, when more
-  threads want to run than there are capabilities, it waits each time.
-
-  `iterChunk` walks the iterator in C and returns up to some hundreds of
-  entries from one call, with a flag that tells whether more follow:
+  `iterNext` may wait for the disk, so it is a foreign call that lets other
+  Haskell threads run meanwhile: the thread gives up its capability and must get
+  one back. A scan by single steps pays this for every entry, and under load it
+  waits each time. `iterChunk` walks the iterator in C and returns up to some
+  hundreds of entries from one call, with a flag that says whether more follow:
 
   ```haskell
   -- every key that starts with "user:", in chunks
@@ -744,24 +609,24 @@ description: |
     go []
   ```
 
-  The `ChunkConfig` says what one call reads:
+  `ChunkConfig` says what one call reads:
 
-  | Field            | Default | What it does                                                        |
-  | ---------------- | ------- | ------------------------------------------------------------------- |
-  | `chunkEntries`   | 256     | The most entries to read                                            |
-  | `chunkBytes`     | 1 MiB   | Stop before keys and values take more; one entry is always read     |
-  | `chunkPrefix`    | empty   | Stop at the first key that does not start with it                   |
-  | `chunkBackwards` | `False` | Go backwards, as `iterPrev` does                                    |
+  | Field            | Default | What it does                                                    |
+  | ---------------- | ------- | --------------------------------------------------------------- |
+  | `chunkEntries`   | 256     | the most entries to read                                        |
+  | `chunkBytes`     | 1 MiB   | stop before keys and values take more; one entry is always read |
+  | `chunkPrefix`    | empty   | stop at the first key that does not start with it               |
+  | `chunkBackwards` | `False` | go backwards, as `iterPrev` does                                |
 
-  The iterator is left on the first entry that was not returned, so the next
-  call continues there. A bound of the iterator, from `withIterConfig`, ends a
-  chunk as it ends a scan by single steps. And `iterChunk` throws if the
-  iterator stopped at an error, so there is no `iterGetError` to remember.
+  The iterator is left on the first entry that was not returned, so the next call
+  continues there. A bound from `withIterConfig` ends a chunk as it ends a scan by
+  single steps. `iterChunk` throws if the iterator stopped at an error, so there
+  is no `iterGetError` to remember.
 
-  For a known number of entries there are short forms, which return just the
-  list: `iterEntries it n`, `iterEntriesBack it n`, `iterEntriesPrefix it
-  prefix n` and `iterEntriesPrefixBack it prefix n`. They have no limit of
-  bytes, so a list shorter than `n` means that the scan is over.
+  For a known number of entries, `iterEntries it n`, `iterEntriesBack it n`,
+  `iterEntriesPrefix it prefix n` and `iterEntriesPrefixBack it prefix n` return
+  just the list. They have no byte limit, so a list shorter than `n` means the
+  scan is over:
 
   ```haskell
   -- a page of twenty users, starting after the last one seen
@@ -769,54 +634,36 @@ description: |
   page <- iterEntriesPrefix it "user:" 20
   ```
 
-  What it saves, in this package's benchmark (`stack bench`): seconds for
-  every thread to read 200,000 entries of 52 bytes, on four capabilities and
-  four cores.
-
-  | Scan                                   | 1 thread | 16 threads |
-  | -------------------------------------- | -------- | ---------- |
-  | Single steps, loop not tail recursive  | 0.78     | 3.9        |
-  | Single steps, loop tail recursive      | 0.090    | 0.50       |
-  | Chunks of 256 entries                  | 0.048    | 0.25       |
-
-  The first row is a loop that builds its list with `(entry :) <$> go`. The
-  run-time system walks the stack of a thread at every foreign call that may
-  block, and such a loop leaves a frame there for every entry read so far.
-  Whatever you read with, keep the result in an argument of the loop.
-
-  With more cores than capabilities the chunks gain more, because a thread
-  that is inside the call holds no capability: with twenty more cores free,
-  the sixteen threads took 0.12 seconds in chunks and 0.83 in single steps.
-
-  Keep to single steps where each move depends on the entry just read, or
-  where one entry is all you want: `iterEntry` after a seek reads it without
-  moving the iterator.
+  On the package benchmark (`bench/Scan.hs`), chunks of 256 read 200,000 small
+  entries about twice as fast as a tail-recursive loop of single steps, and about
+  fifteen times as fast as a loop that is not tail recursive: the run-time system
+  walks the stack at every foreign call that may block, so a loop that builds its
+  list with `(entry :) <$> go` gets slower with every entry. Whatever you read
+  with, keep the result in an argument of the loop. Keep to single steps where
+  each move depends on the entry just read, or where one entry is all you want:
+  `iterEntry` after a seek reads it without moving the iterator.
 
   ### Writing a large batch in a few calls
 
-  `write` hands a batch to RocksDB one operation at a time, and each is a
-  foreign call of the kind that lets other Haskell threads run meanwhile. For
-  a batch of a few operations that is nothing. For tens of thousands it adds
-  up, and so do the `ByteString`s, one for each key and each value.
-
-  A packed batch is the same operations written one after another into a few
-  large buffers, the chunks. `writePacked` gives each chunk to a C function of
-  this package, which adds its operations to the batch, and then writes the
-  batch as `write` does: atomically, with one write.
+  `write` hands a batch to RocksDB one operation at a time, each a foreign call
+  that lets other threads run. For a few operations that is nothing; for tens of
+  thousands it adds up, and so do the `ByteString`s, one per key and value. A
+  packed batch is the same operations written one after another into a few large
+  buffers (chunks). `writePacked` gives each chunk to a C function of this
+  package, which adds its operations to the batch, and then writes the batch
+  atomically, with one write.
 
   ```haskell
-  -- the same as: write db ops
-  writePacked db [packOps ops]
+  writePacked db [packOps ops]    -- the same as: write db ops
   ```
 
-  `packOps` packs a list of `BatchOp` into one chunk. It is the simple way,
-  and it copies every key and value once more. A program that serialises its
-  keys and values itself can skip the list, the `ByteString`s and the copy,
-  and write records straight into a buffer of its own:
+  `packOps` packs a list of `BatchOp` into one chunk, at the cost of one more copy
+  of every key and value. A program that serializes its own keys and values can
+  write records straight into a buffer instead:
 
   ```haskell
-  -- one record at a pointer: room for the header, the key, the value, and
-  -- then the header, now that the lengths are known
+  -- one record at a pointer: room for the header, the key and the value, then
+  -- the header itself, now that the lengths are known
   packRecord :: Ptr Word8 -> ColumnFamily -> IO (Ptr Word8)
   packRecord ptr cf = do
     let body = ptr `plusPtr` packedHeaderSize
@@ -826,74 +673,44 @@ description: |
     return (body `plusPtr` (keyLen + valueLen))
   ```
 
-  Here `serialiseKey` and `serialiseValue` stand for whatever writes your
-  bytes at a pointer and says how many. The next record goes where this one
-  ended: records need no alignment and nothing goes between them. A chunk is
-  then a `ByteString` over the part of the buffer that holds whole records.
+  `serialiseKey` and `serialiseValue` stand for whatever writes your bytes at a
+  pointer and returns their length. The next record starts where this one ended;
+  records need no alignment and nothing goes between them. A chunk is a
+  `ByteString` over the part of the buffer that holds whole records.
 
-  What to know:
+  - **All the chunks are one batch**, applied in order, atomically. Chunks only
+    decide how much RocksDB is handed per call; a few hundred kilobytes is plenty.
+  - **A chunk holds whole records.** None may start in one chunk and end in the
+    next. A chunk that is cut short, or whose lengths say more than it holds, is
+    refused with an exception and nothing is written. The check cannot cover the
+    column family handle of a record: a handle that is not of the open database
+    crashes the process, as it does in `PutCF`.
+  - **A chunk is only good here and now**: it holds column family handles, which
+    are pointers of this process and of the open database.
+  - **A record can be a merge** (`PackedMerge`), for a column family with a merge
+    operator (see below).
 
-  - **All the chunks are one batch.** `writePacked db chunks` applies the
-    records of every chunk in order, atomically, with one write. Chunks only
-    decide how much RocksDB is handed in one call: a few hundred kilobytes is
-    plenty. A program that packs on several cores gives the chunks of each
-    core, one core after another.
-  - **A chunk holds whole records.** A record cannot start in one chunk and
-    end in the next.
-  - **A chunk is checked before it is used.** One that is cut short, or whose
-    lengths say more than it holds, is refused with an exception, and nothing
-    of the batch is written. The check cannot cover the column family handle
-    of a record.
-  - **A chunk is only good here and now.** It holds column family handles,
-    which are pointers of this process and of the open database.
-  - **A record can be a merge.** `PackedMerge` adds a merge record, as
-    `Merge` does in a `BatchOp`, for a column family that has a merge
-    operator: see [Merge records](#merge-records-change-a-value-without-reading-it).
+  The record layout, for a program that writes records by other means, is in
+  `cbits/rocksdb_haskell.h`. It is this package's own format, not RocksDB's.
 
-  The layout of a record, for a program that writes them by other means, is
-  in `cbits/rocksdb_haskell.h`. It is this package's own format, and what a
-  chunk becomes is a series of calls to RocksDB's C API. It is not RocksDB's
-  internal encoding of a batch, which a binding should not depend on.
-
-  What it saves, in this package's benchmark
-  (`stack bench rocksdb-haskell-jprupp:bench:batch`): milliseconds to write a
-  batch of 65,000 operations and 6 MB over four column families, on four
-  capabilities and four cores, alone and next to eight threads that compute.
-
-  | Way to write the batch                    | Alone | Next to busy threads |
-  | ----------------------------------------- | ----- | -------------------- |
-  | `write`: a call for each operation        | 48    | 420                  |
-  | `writePacked`, with `packOps` in the time | 28    | 115                  |
-  | `writePacked`, chunks packed beforehand   | 22    | 28                   |
-
-  All three end with the same write, which takes about 20 ms here: the rest
-  is the handing over. Alone, a thread gets its capability back at once
-  after each call, and still pays 400 ns an operation. Next to threads that
-  want the capabilities too, as in a server under load, it waits for one
-  after every call. `packOps` is work in Haskell, which has to share the
-  capabilities with those threads like any other.
-
-  With all 24 hardware threads of the machine free, the batch took `write`
-  1,160 ms next to the busy threads, and 31 ms from packed chunks.
-
-  Keep to `write` for small batches: it is as fast there, and simpler.
+  On the package benchmark (`bench/Batch.hs`), a batch of 65,000 operations over
+  four column families takes `write` 48 ms alone and 420 ms next to eight threads
+  that compute, and `writePacked` from chunks packed beforehand 22 ms and 28 ms:
+  under load a thread waits for a capability after every foreign call. Keep to
+  `write` for small batches: it is as fast there, and simpler.
 
   ### Merge records: change a value without reading it
 
-  A put replaces the value of a key. A program that wants to change a value,
-  to add to a counter or to add an entry to a list, has to read it first.
-  For a batch of thousands of such changes those reads are most of the work,
-  and each may wait for the disk.
-
-  A **merge record** is a third kind of write, next to a put and a delete. It
-  says how the value changes, not what it becomes: "add 5", "add this
-  entry". RocksDB stores the record as it is and reads nothing.
+  A put replaces a value. To add to a counter or an entry to a list, a program
+  must read the value first, and for thousands of changes those reads are most of
+  the work. A **merge record** is a third kind of write, next to a put and a
+  delete. It says how the value changes ("add 5", "add this entry"), not what it
+  becomes, and RocksDB stores it without reading anything.
 
   The work is done later by the **merge operator** of the column family: a
-  function that takes the value that the key had and the records written
-  since, oldest first, and gives the value that the key has now. RocksDB
-  calls it when the key is read, and when a compaction brings the records
-  and the value together. After that the key holds a plain value again.
+  function that takes the value the key had and the records written since, oldest
+  first, and returns the value the key has now. RocksDB calls it when the key is
+  read and when a compaction brings the records and the value together.
 
   ```haskell
   -- a column family of counters, with RocksDB's own operator for them
@@ -907,25 +724,21 @@ description: |
     write db [MergeCF hits "home" five, MergeCF hits "about" five]
   ```
 
-  What to know:
-
-  - **Readers see values.** `get`, `multiGet` and iterators return merged
-    values, in a snapshot too. For a key with records pending they pay for
-    the merge, and for a look into each table file that holds one of the
-    records.
-  - **A put or a delete hides the records before it**, like any older value.
-    A record written after a delete, or to a key that never had a value, is
-    merged with no value: the operator decides what that means.
-  - **The operator is set when the database is opened**, with the
-    `mergeOperator` field of the `Config` of the column family. The one in
-    the `Config` of the database is for the default column family.
-  - **`UInt64Add`** is RocksDB's own: values and records are unsigned 64-bit
-    numbers in eight bytes, least significant first, added modulo 2^64.
-  - **`MergeFunctions`** makes an operator of a name and two C functions: one
-    that works out a value (the full merge), and one that makes a single
-    record of several (the partial merge), which RocksDB uses to shorten a
-    list of records before it has the value. They are C because RocksDB
-    calls them from its own threads, during reads, flushes and compactions.
+  - **Readers see values.** `get`, `multiGet` and iterators return merged values,
+    in a snapshot too, and pay for the merge of a key with pending records.
+  - **A put or a delete hides the records before it.** A record written after a
+    delete, or to a key that never had a value, is merged with no value: the
+    operator decides what that means.
+  - **Set the operator when opening**, with the `mergeOperator` field of the
+    column family's `Config`; the one in the database `Config` is for the default
+    column family.
+  - **`UInt64Add`** is RocksDB's own: unsigned 64-bit numbers in eight bytes,
+    least significant first, added modulo 2^64.
+  - **`MergeFunctions`** makes an operator from a name and two C functions: a full
+    merge, which works out a value, and a partial merge, which makes one record of
+    several so that RocksDB can shorten a list of records. They are C because
+    RocksDB calls them from its own threads, several at a time, so they must keep
+    no state between calls.
 
   ```c
   /* my_merge.c, listed under c-sources of your package */
@@ -948,30 +761,40 @@ description: |
   mine = def {mergeOperator = Just (MergeFunctions "my-merge" myFullMerge myPartialMerge)}
   ```
 
-  A function returns the new bytes in memory from `malloc`, which RocksDB
-  frees, with their length in `*new_value_length` and 1 in `*success`.
-  `existing_value` is `NULL` when the key has no value. To fail, it stores 0
-  in both and returns `NULL`: the read of that key then throws. A partial
-  merge may always fail, and RocksDB then keeps the records as they are.
-  `cbits/rocksdb_haskell.h` has the two types and the rules in full, and
-  `test/cbits/merge_test.c` is a small operator to start from.
+  A function returns the new bytes in memory from `malloc`, which RocksDB frees,
+  with their length in `*new_value_length` and 1 in `*success`. `existing_value`
+  is `NULL` when the key has no value. To fail, store 0 in both and return
+  `NULL`: the read of that key then throws. A partial merge may always fail, and
+  RocksDB then keeps the records as they are. `cbits/rocksdb_haskell.h` has the
+  types and the rules in full, and `test/cbits/merge_test.c` is a small operator
+  to start from.
 
-  **Every program that opens the database must set the same operator.**
-  RocksDB opens a column family that has merge records without one, and
-  this is what version 11.1 was seen to do then:
+  **Every program that opens the database must set the same operator.** What
+  RocksDB 11.1 was seen to do with merge records and no operator:
 
-  | Where the merge records are | What happens without the operator                              |
-  | --------------------------- | -------------------------------------------------------------- |
-  | In the write-ahead log      | Dropped when the database is opened, without an error: lost    |
-  | In table files              | Kept, also through a compaction, but they cannot be read       |
-  | Read: records and no value  | `get` throws; an iterator stops there with an error            |
-  | Read: records over a value  | `get` and `multiGet` crash the process                         |
-  | Writing a merge record      | Refused with an error                                          |
+  | Where the merge records are | What happens without the operator                           |
+  | --------------------------- | ----------------------------------------------------------- |
+  | in the write-ahead log      | dropped when the database is opened, without an error: lost |
+  | in table files              | kept, also through a compaction, but they cannot be read    |
+  | records and no value        | `get` throws; an iterator stops there with an error         |
+  | records over a value        | `get` and `multiGet` crash the process                      |
+  | writing a merge record      | refused with an error                                       |
 
   So when a program starts to write merge records to a database that older
-  versions of it can open, make sure that they no longer can. A new column
-  family is enough: RocksDB refuses to open a database without all its
-  column families, and does so before it reads the write-ahead log.
+  versions of it can open, make sure they no longer can. A new column family is
+  enough: RocksDB refuses to open a database without all its column families, and
+  does so before it reads the write-ahead log.
+
+  ### Bulk loading
+
+  A database filled once with millions of keys pays for each of them several
+  times through `write`: the log, a memtable, a flush, the compactions. A program
+  that can produce its keys in order can instead write table files itself
+  (`withSstFile` and `sstPut`, on as many threads as there are files) and hand
+  them to the database with `ingestFiles` or `ingestFilesCF`, all or none. Keys
+  must rise as bytes within a file. The files are not covered by the log, have
+  RocksDB's default options and no Bloom filter. Do not use it for keys that
+  arrive out of order, or for a few thousand keys, where a batch is as fast.
 
   ### Properties and maintenance
 
@@ -982,225 +805,179 @@ description: |
   approximateSize db ("a", "z")
   ```
 
-  `destroy` deletes a closed database and `repair` tries to recover a damaged one.
-  Both take a raw `Options` pointer, which the public API does not let you build
-  yet, so in practice they are only usable from inside the library.
+  `flush` writes the memtables to disk, and `compactRange` compacts a key range.
 
   ## Configuration
 
   `Config` has a `Default` instance: all flags off and all sizes left to RocksDB.
+  Database-wide fields are ignored in the `Config` of a column family; the column
+  family fields of the database's own `Config` are for its default column family.
 
-  | Field                         | Scope           | Meaning                                                         |
-  | ----------------------------- | --------------- | --------------------------------------------------------------- |
-  | `createIfMissing`             | database        | Create the database if it does not exist                        |
-  | `errorIfExists`               | database        | Fail if the database already exists                             |
-  | `paranoidChecks`              | database        | Check data aggressively and stop on corruption                  |
-  | `createMissingColumnFamilies` | database        | Create column families given to `withDBCF` that are missing     |
-  | `maxFiles`                    | database        | Maximum number of open files (default unlimited)                |
-  | `dbWriteBufferSize`           | database        | Bytes of all memtables together (default unlimited)             |
-  | `blockCacheSize`              | database        | Bytes of an LRU block cache shared by all column families       |
-  | `maxTotalWalSize`             | database        | Bytes of write-ahead log that trigger flushes                   |
-  | `maxBackgroundJobs`           | database        | Threads for flushes and compactions together (RocksDB default 2) |
-  | `writeBufferSize`             | column family   | Bytes per memtable (RocksDB default 64 MiB)                     |
-  | `bloomFilter`                 | column family   | Full Bloom filter with 10 bits per key                          |
-  | `prefixLength`                | column family   | Length of a fixed key prefix for the prefix extractor           |
-  | `cacheIndexAndFilterBlocks`   | column family   | Keep index and filter blocks in the block cache                 |
-  | `partitionIndexAndFilters`    | column family   | Write index and filter in 4 KiB pieces, loaded as needed        |
-  | `mergeOperator`               | column family   | How merge records are combined with a value (default: none)     |
-  | `disableAutoCompactions`      | column family   | No background compaction: for bulk loads, tests and benchmarks  |
-
-  Database-wide fields are ignored in the configuration of a column family.
-  The column family fields of the database's own `Config` are for its default
-  column family.
+  | Field                         | Scope         | Meaning                                                          |
+  | ----------------------------- | ------------- | ---------------------------------------------------------------- |
+  | `createIfMissing`             | database      | create the database if it does not exist                         |
+  | `errorIfExists`               | database      | fail if the database already exists                              |
+  | `paranoidChecks`              | database      | check data aggressively and stop on corruption                   |
+  | `createMissingColumnFamilies` | database      | create column families given to `withDBCF` that are missing      |
+  | `maxFiles`                    | database      | maximum number of open files (default unlimited)                 |
+  | `dbWriteBufferSize`           | database      | bytes of all memtables together (default unlimited)              |
+  | `blockCacheSize`              | database      | bytes of an LRU block cache shared by all column families        |
+  | `maxTotalWalSize`             | database      | bytes of write-ahead log that trigger flushes                    |
+  | `maxBackgroundJobs`           | database      | threads for flushes and compactions together (RocksDB default 2) |
+  | `writeBufferSize`             | column family | bytes per memtable (RocksDB default 64 MiB)                      |
+  | `bloomFilter`                 | column family | full Bloom filter with 10 bits per key                           |
+  | `prefixLength`                | column family | length of a fixed key prefix for the prefix extractor            |
+  | `cacheIndexAndFilterBlocks`   | column family | keep index and filter blocks in the block cache                  |
+  | `partitionIndexAndFilters`    | column family | write index and filter in 4 KiB pieces, loaded as needed         |
+  | `mergeOperator`               | column family | how merge records are combined with a value (default: none)      |
+  | `disableAutoCompactions`      | column family | no background compaction: for bulk loads, tests and benchmarks   |
 
   ### Choosing a configuration
 
-  RocksDB's defaults are tuned for small databases. Its memory use outside the
-  Haskell heap comes from three places:
+  RocksDB's defaults suit small databases. Its memory use outside the Haskell
+  heap comes from three places:
 
-  1. **Memtables**, where recent writes collect before being flushed to disk.
-     Capped per column family by `writeBufferSize` and in total by
-     `dbWriteBufferSize`.
+  1. **Memtables**, where recent writes collect before a flush: capped per column
+     family by `writeBufferSize`, and in total by `dbWriteBufferSize`.
   2. **Index and filter blocks** of every open table file. Without
      `cacheIndexAndFilterBlocks` they live outside any cache and grow with the
      number of files; `maxFiles` limits how many are open.
-  3. **The block cache** of recently read data. `blockCacheSize` makes one cache
-     shared by all column families, so memory goes where reads are.
+  3. **The block cache** of recently read data: `blockCacheSize` makes one cache
+     shared by all column families.
 
-  A reasonable starting point for a large database is a block cache of a few
-  hundred megabytes to a few gigabytes, `cacheIndexAndFilterBlocks = True`,
-  `maxFiles` of a few thousand, and `dbWriteBufferSize` of a few hundred
-  megabytes. Enable `bloomFilter` when most reads are point lookups of keys that
-  may not exist. A filter takes about 1.25 bytes per key, held with the index
-  blocks: in the block cache with `cacheIndexAndFilterBlocks`, in memory outside
-  it otherwise. A filter belongs to a table file and is written with it, so
-  turning `bloomFilter` on for an existing database only covers the files
-  written from then on; the others get a filter when compaction rewrites them.
+  For a large database, set all of `maxFiles`, `blockCacheSize`,
+  `cacheIndexAndFilterBlocks` and `dbWriteBufferSize`: without them, memory
+  outside the Haskell heap can grow without bound. A starting point is a block
+  cache of a few hundred megabytes to a few gigabytes, `cacheIndexAndFilterBlocks
+  = True`, `maxFiles` of a few thousand and `dbWriteBufferSize` of a few hundred
+  megabytes.
 
-  For a large database, setting `maxFiles`, `blockCacheSize`,
-  `cacheIndexAndFilterBlocks` and `dbWriteBufferSize` puts a ceiling on the memory
-  RocksDB uses outside the Haskell heap. Without them, index and filter blocks of
-  every open file and every memtable can grow without bound.
-
-  ## Module overview
-
-  `Database.RocksDB` is the only exposed module. It re-exports:
-
-  | Part                     | Contents                                                       |
-  | ------------------------ | -------------------------------------------------------------- |
-  | Types                    | `DB`, `Config`, `BatchOp`, `ColumnFamily`, `Snapshot`, `Iterator`, `Property`, `Range` |
-  | Merge operators          | `MergeOperator`, `FullMerge`, `PartialMerge`                   |
-  | Opening                  | `withDB`, `withDBCF`                                           |
-  | Reading and writing      | `get`, `getCF`, `multiGet`, `multiGetCF`, `put`, `putCF`, `delete`, `deleteCF`, `write` |
-  | Merging                  | `merge`, `mergeCF`, and `Merge`, `MergeCF` in a `BatchOp`      |
-  | Packed batches           | `writePacked`, `packOps`, `PackedOp`, `packedHeaderSize`, `pokePackedHeader` |
-  | Bulk loading             | `withSstFile`, `sstPut`, `ingestFiles`, `ingestFilesCF`                      |
-  | Snapshots                | `withSnapshot`, `createSnapshot`, `releaseSnapshot`            |
-  | Creating iterators       | `withIter`, `withIterCF`, `withIterSnap`, `withIterSnapCF`     |
-  | Bounded iterators        | `IterConfig`, `withIterConfig`, `createIteratorConfig`, `prefixUpperBound` |
-  | Moving iterators         | `iterSeek`, `iterFirst`, `iterLast`, `iterNext`, `iterPrev`    |
-  | Reading from iterators   | `iterKey`, `iterValue`, `iterEntry`, `iterValid`, `iterGetError` |
-  | Reading in chunks        | `iterChunk`, `ChunkConfig`                                     |
-  | Reading a number of entries | `iterEntries`, `iterEntriesBack`, `iterEntriesPrefix`, `iterEntriesPrefixBack` |
-  | Administration           | `getProperty`, `getPropertyCF`, `approximateSize`, `compactRange`, `destroy`, `repair` |
-  | Flushing                 | `flush`                                                        |
-
-  The FFI bindings (`Database.RocksDB.C`) and helpers (`Database.RocksDB.Internal`)
-  are hidden modules. `cbits/rocksdb_haskell.c` is the one piece of C in the
-  package: the functions behind `iterChunk` and `writePacked`, and the one
-  that makes a merge operator of two functions.
+  Enable `bloomFilter` when most reads are point lookups of keys that may not
+  exist. A filter takes about 1.25 bytes per key and is written with its table
+  file, so turning it on for an existing database covers only the files written
+  from then on; compaction gives the others one as it rewrites them. The size of
+  the filters of a column family is in the `rocksdb.aggregated-table-properties`
+  property, as `filter block size`.
 
   ## Things to watch out for
 
   - Do not use a `DB`, snapshot or iterator after the function that gave it to you
-    has returned. The C object is gone and RocksDB will crash.
-  - Only one process can open a database at a time. A second open fails with a
+    has returned: the C object is gone and RocksDB will crash. Destroy an
+    iterator from `createIteratorConfig` with the action that came with it.
+  - Only one process can open a database at a time; a second open fails with a
     lock error.
-  - Moving an invalid iterator does nothing. Reposition it with `iterSeek`,
-    `iterFirst` or `iterLast`.
-  - An iterator that becomes invalid because of corruption looks like one that
-    reached the end. Check `iterGetError`.
+  - Moving an invalid iterator does nothing: reposition it with `iterSeek`,
+    `iterFirst` or `iterLast`. An iterator that becomes invalid because of
+    corruption looks like one that reached the end: check `iterGetError`.
   - A scan that stops by looking at the key it has reached steps over every
-    deleted key that follows its range. Where keys come and go, give the
-    iterator a bound with `withIterConfig`.
-  - In a database with a `prefixLength`, an iterator that moves past the
-    prefix it was sent to, or that starts with `iterFirst` or `iterLast`, may
-    skip keys. Ask for `totalOrderSeek`, or stay within the prefix with
-    `prefixSameAsStart`.
-  - With `prefixSameAsStart`, no key may be shorter than the `prefixLength`:
-    not the keys you seek, and not the keys in the database. RocksDB takes the
-    prefix of a key without checking its length and reads the memory that
-    follows a shorter one, so the iterator stops at an arbitrary place. The
-    binding cannot check this, because an iterator does not know how it was
-    made. Where keys can be shorter, use an `upperBound`.
-  - With `prefixSameAsStart`, `iterFirst` and `iterLast` give the first and
-    the last prefix of the database, and no more: the iterator stays within
-    the prefix of the key it finds.
-  - Destroy an iterator from `createIteratorConfig` with the action that came
-    with it, not with `destroyIterator`, which would leave its bounds and read
-    options allocated.
-  - Calls into RocksDB are `safe` foreign calls, so they do not block other
-    Haskell threads, but each one costs more than an `unsafe` call, and much
-    more when threads compete for capabilities. A scan by single steps makes
-    one for every entry: read ranges with `iterChunk`. A `write` makes one
-    for every operation: write batches of thousands with `writePacked`.
-  - A chunk for `writePacked` is checked for its lengths, not for its column
-    family handles. A handle that is not of the open database crashes the
-    process, as it does in `PutCF`.
-  - A loop over an iterator that is not tail recursive gets slower with every
-    entry, because the run-time system walks the stack at each foreign call.
-    Keep what has been read in an argument of the loop.
-  - `iterChunk` and the `iterEntries` functions leave the iterator on the
-    first entry that they did not return, not on the last one that they did.
-  - An `iterChunk` with a `chunkPrefix` still moves the iterator to the first
-    key outside the prefix, as a loop written by hand does. Where deleted keys
-    follow the range, the iterator needs a bound as well.
-  - A column family with merge records must get its `mergeOperator` from
-    every program that opens the database. Without it RocksDB drops the
-    records that are still in its write-ahead log, and a read of a key that
-    has a value under merge records crashes the process: see
-    [Merge records](#merge-records-change-a-value-without-reading-it).
-  - A merge operator is called from RocksDB's threads, several at a time. It
-    must be a C function that keeps no state between calls, and must return
-    memory from `malloc`.
-  - Releases before 2.6.2 built no Bloom filters on RocksDB 6.24 or later,
-    whatever `bloomFilter` said: they passed the bits per key as an integer to a
-    function that had come to take a `double`. A database written by one of them
-    has no filters in its table files. After upgrading, files get them as they
-    are written, and the memory the filters need comes with them. The size of
-    the filters of a column family is in the `rocksdb.aggregated-table-properties`
-    property, as `filter block size`.
+    deleted key that follows its range. Where keys come and go, give the iterator
+    a bound with `withIterConfig`. An `iterChunk` with a `chunkPrefix` has the
+    same cost, since it still moves to the first key outside the prefix.
+  - In a database with a `prefixLength`, an iterator that moves past the prefix it
+    was sent to, or that starts with `iterFirst` or `iterLast`, may skip keys. Ask
+    for `totalOrderSeek`, or stay within the prefix with `prefixSameAsStart`.
+  - With `prefixSameAsStart`, no key may be shorter than the `prefixLength`, neither
+    those you seek nor those in the database. RocksDB takes the prefix of a key
+    without checking its length and reads the memory that follows a shorter one,
+    so the iterator stops at an arbitrary place. The binding cannot check this.
+    Where keys can be shorter, use an `upperBound`. Also, `iterFirst` and
+    `iterLast` then give the first and the last prefix of the database and no
+    more.
+  - `iterChunk` and the `iterEntries` functions leave the iterator on the first
+    entry they did not return, not on the last one they did.
+  - Calls into RocksDB are `safe` foreign calls, except four that only read the
+    state of an iterator or append to a buffer (`iter_valid`, `iter_key`,
+    `iter_value` and `sstfilewriter_put`). A `safe` call does not block other
+    Haskell threads but costs more than an `unsafe` one, and much more when
+    threads compete for capabilities. Read ranges with `iterChunk` and write
+    batches of thousands with `writePacked`.
+  - A column family with merge records must get its `mergeOperator` from every
+    program that opens the database: see [Merge records](#merge-records-change-a-value-without-reading-it).
+  - A database written by a version before 2.6.2 with RocksDB 6.24 or later has
+    no Bloom filters in its table files; files get them as they are rewritten.
   - The compiler does not check a foreign import against RocksDB's header. A
     binding with the wrong type builds and runs, with garbage in place of the
-    argument; the two fixed in 2.6.2 went unnoticed for years.
+    argument.
+
+  ## Modules
+
+  `Database.RocksDB` is the only exposed module, and it is all you import. It
+  exports the types (`DB`, `Config`, `BatchOp`, `ColumnFamily`, `Snapshot`,
+  `Iterator`, `IterConfig`, `ChunkConfig`, `Property`, `SstWriter`,
+  `MergeOperator`) and these functions:
+
+  | Area                | Functions                                                                        |
+  | ------------------- | -------------------------------------------------------------------------------- |
+  | Opening             | `withDB`, `withDBCF`                                                             |
+  | Reading and writing | `get`, `getCF`, `multiGet`, `multiGetCF`, `put`, `putCF`, `delete`, `deleteCF`, `write` |
+  | Merging             | `merge`, `mergeCF`, and `Merge`, `MergeCF` in a `BatchOp`                        |
+  | Packed batches      | `writePacked`, `packOps`, `PackedOp`, `packedHeaderSize`, `pokePackedHeader`     |
+  | Bulk loading        | `withSstFile`, `sstPut`, `ingestFiles`, `ingestFilesCF`                          |
+  | Snapshots           | `withSnapshot`, `createSnapshot`, `releaseSnapshot`                              |
+  | Iterators           | `withIter`, `withIterCF`, `withIterConfig`, `createIteratorConfig`, `prefixUpperBound` |
+  | Moving              | `iterSeek`, `iterFirst`, `iterLast`, `iterNext`, `iterPrev`                      |
+  | Reading             | `iterKey`, `iterValue`, `iterEntry`, `iterValid`, `iterGetError`                 |
+  | Chunks              | `iterChunk`, `iterEntries`, `iterEntriesBack`, `iterEntriesPrefix`, `iterEntriesPrefixBack` |
+  | Administration      | `getProperty`, `getPropertyCF`, `approximateSize`, `compactRange`, `flush`       |
+
+  The FFI bindings (`Database.RocksDB.C`) and helpers (`Database.RocksDB.Internal`)
+  are hidden. `cbits/rocksdb_haskell.c` is the package's one piece of C: the
+  functions behind `iterChunk` and `writePacked`, and the one that makes a merge
+  operator from two functions.
 
   ## Development
-
-  ### Stack
 
   ```sh
   git clone https://github.com/jprupp/rocksdb-haskell.git
   cd rocksdb-haskell
-
-  stack build                        # build the library
-  stack test                         # run the tests
-  stack bench                        # time scans and large batches
-  stack haddock --no-haddock-deps    # build the API documentation
+  nix develop                    # GHC, every dependency, cabal-install, hpack,
+                                 # haskell-language-server, hlint and ormolu
+  nix develop -c cabal test      # build and test, offline
+  nix develop -c cabal haddock   # the Haddock pages
   ```
 
-  With `stack --nix`, the `nix` section of `stack.yaml` provides RocksDB.
+  [haskell-dev](https://github.com/jprupp/tools) wraps this: `haskell-dev build`,
+  `haskell-dev test` and `haskell-dev docs` use Nix, as `haskell-dev.toml` says;
+  `--stack` or `--cabal` picks another builder. Stack (`stack build`, `stack
+  test`, `stack bench`, `stack haddock --no-haddock-deps`) and plain Cabal work
+  too, and CI runs Stack against the system RocksDB. Nix sees only files that git
+  knows: `git add -N` a new file before building.
 
-  `bench/Scan.hs` times a scan of 200,000 entries by single steps and in
-  chunks, from one thread and from sixteen on four capabilities.
-  `bench/Batch.hs` times a batch of 65,000 operations written with `write`
-  and with `writePacked`, alone and next to threads that compute. To see what
-  a machine with four cores does, confine them: `taskset -c 0-3 stack bench`.
-  To run one of the two: `stack bench rocksdb-haskell-jprupp:bench:batch`.
+  To use the package from another flake, add
+  `inputs.rocksdb-haskell.url = "github:jprupp/rocksdb-haskell";` and take
+  `rocksdb-haskell.packages.${system}.default`. The project's binary cache,
+  `https://packages.haskoin.com/nix`, is named in `flake.nix`; Nix uses it for a
+  user it trusts, or with `--accept-flake-config`.
 
-  ### Nix
+  `package.yaml` is the source of the package description; change it, not the
+  `.cabal` file that [hpack](https://github.com/sol/hpack) generates.
 
-  ```sh
-  nix develop
-  cabal build all
-  cabal test all
-  ```
+  **Tests** are in `test/Spec.hs` ([hspec](https://hspec.github.io/) and
+  QuickCheck). Each runs against a fresh database in a temporary directory, so
+  they need RocksDB installed and nothing else. Examples pin down one behaviour
+  each, checking an effect that can be observed (a wrong binding can do nothing
+  without failing). Properties apply random writes to the database and to a
+  `Map` and require every way of reading the database to agree with the map:
+  point reads, `multiGet`, iteration in both directions, seeks, batches, merges,
+  column families and chunks. A property runs 10 cases, since each opens a
+  database; `stack test --test-arguments=--qc-max-success=500` searches longer.
 
-  The shell includes GHC 9.8.4, cabal, haskell-language-server, fourmolu, hlint
-  and hoogle.
-
-  `package.yaml` is the source of the package description. Change it rather than
-  `rocksdb-haskell-jprupp.cabal`, which [hpack](https://github.com/sol/hpack)
-  generates.
-
-  The tests are in `test/Spec.hs` and use [hspec](https://hspec.github.io/) and
-  QuickCheck. Each test runs against a fresh database in a temporary directory,
-  so they need RocksDB installed and nothing else. There are two kinds:
-
-  - **Examples** pin down one behaviour each: what a function returns, when it
-    throws, what a setting changes in the files RocksDB writes. A test of a
-    setting checks an effect that can be observed, such as the size of the
-    filter blocks, because a wrong binding can do nothing without failing.
-  - **Properties** apply random writes to the database and to a `Map`, and
-    require that every way of reading the database agrees with the map: point
-    reads, `multiGet`, iteration in both directions, seeks, snapshots and
-    column families. Chunks are held to what single steps read, with random
-    limits, prefixes and bounds. The keys are short and drawn from the bytes a binding is
-    most likely to mishandle, zero and 255, so that operations often meet on
-    the same key.
-
-  `destroy` and `repair` have no tests: they take the `Options` of the C API,
-  which this package gives no way to create.
+  **Benchmarks:** `bench/Scan.hs` times a scan of 200,000 entries by single steps
+  and in chunks; `bench/Batch.hs` times a batch of 65,000 operations with `write`
+  and `writePacked`, alone and next to threads that compute. Run one with
+  `stack bench rocksdb-haskell-jprupp:bench:batch`. To see what a machine with
+  four cores does, confine them: `taskset -c 0-3 stack bench`.
 
   ### Contributing
 
   Pull requests are welcome.
 
-  - Format new code with fourmolu, which the Nix shell provides.
+  - Format new code with ormolu, which the Nix shell provides.
   - Add tests for the behaviour you change.
-  - When you add or change a binding in `Database.RocksDB.C`, read the
-    prototype in `rocksdb/c.h` argument by argument: nothing else checks the
-    Haskell type against it. If the type of an argument differs between
-    versions of RocksDB, import the function with `capi`.
+  - When you add or change a binding in `Database.RocksDB.C`, read the prototype
+    in `rocksdb/c.h` argument by argument: nothing else checks the Haskell type
+    against it. If the type of an argument differs between RocksDB versions,
+    import the function with `capi`.
   - Describe the change in `CHANGELOG.md`. Versions follow the
     [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
@@ -1211,25 +988,20 @@ description: |
   - [haskoin-store](https://github.com/jprupp/haskoin-store) is a Bitcoin block
     chain indexer built on them.
 
-  This library started as a fork of
-  [leveldb-haskell](https://github.com/kim/leveldb-haskell) and of earlier RocksDB
-  bindings. See [AUTHORS](https://github.com/jprupp/rocksdb-haskell/blob/master/AUTHORS).
-
   ## License
 
-  rocksdb-haskell-jprupp is released under the
-  [BSD 3-Clause License](https://github.com/jprupp/rocksdb-haskell/blob/master/LICENSE).
+  [BSD 3-Clause](https://github.com/jprupp/rocksdb-haskell/blob/master/LICENSE).
 description-type: markdown
-hash: c3ad129b25ff04885afa321d6601b968e3b8f5b98addc6158301ce1b3cf5a414
+hash: faf3ac832066bee75835278538545faa7223f1b5bf143f8ad91047482364d579
 homepage: https://github.com/jprupp/rocksdb-haskell#readme
-latest: 2.8.1
+latest: 2.9.0
 license-name: BSD-3-Clause
 maintainer: JP Rupp <jprupp@protonmail.ch>
 synopsis: Haskell bindings for RocksDB
 test-bench-deps:
   QuickCheck: '>=0'
   async: '>=0'
-  base: '>=4.9 && <5'
+  base: '>=4.14 && <5'
   bytestring: '>=0'
   containers: '>=0'
   data-default: '>=0'
