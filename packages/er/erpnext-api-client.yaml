@@ -4,6 +4,7 @@ all-versions:
 - 0.1.0.1
 - 0.2.0.0
 - 0.3.0.0
+- 0.4.0.0
 author: Jakob Schöttl, Omar Elbeltagui
 basic-deps:
   aeson: '>=0'
@@ -23,7 +24,17 @@ changelog: |
   and this project adheres to the
   [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
+  ## [0.4.0.0] - 2026-12-16
+
+  ### Added
+
+  - Remote method calls: `getMethodCall` / `postMethodCall` (and plain variants in `ERPNext.Client.Simple`).
+  - File upload support: `uploadFile`, `FileUploadParams`, `defaultFileUploadParams`, and `fileUploadFieldName`.
+  - `parentDocType` query helper.
+  - `ERPNext.Client.Extra` module (URL helpers and ERPNext date/time conversion helpers).
+
   ## [0.3.0.0] - 2026-06-25
+
   ### Fixed
 
   - `getDocList`: When the list of requested fields was not exhaustive
@@ -178,10 +189,8 @@ description: |
 
   ## Interactive testing in GHCi
 
-  ``` example
-  . .env
-  stack ghci --package http-client-tls
-  ```
+      . .env
+      stack ghci --package http-client-tls
 
   ``` haskell
   {-# LANGUAGE OverloadedStrings #-}
@@ -296,14 +305,86 @@ description: |
   stack runhaskell --package http-client-tls example2.hs
   ```
 
+  ## Remote Method Calls
+
+  ERPNext's REST API also supports calling [remote
+  methods](https://docs.frappe.io/framework/user/en/api/rest#remote-method-calls)
+  directly.
+
+  ``` haskell
+  getMethodCall  :: Manager -> Config -> MethodName -> Args -> IO (ApiResponse a)
+  postMethodCall :: Manager -> Config -> MethodName -> Args -> IO (ApiResponse a)
+  ```
+
+  - get for read-only, post for methods with db writes
+  - on python exception: `exc`, `exc_type`
+  - on success: `message` containing return value as JSON response
+
+  ``` haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE TypeApplications #-}
+
+  import ERPNext.Client
+  import System.Environment
+  import Data.Text (Text, pack, unpack)
+  import Network.HTTP.Client.TLS
+
+  main :: IO ()
+  main = do
+    url <- pack <$> getEnv "ERPNEXT_BASE_URL"
+    apiKey <- pack <$> getEnv "ERPNEXT_API_KEY"
+    apiSecret <- mkSecret . pack <$> getEnv "ERPNEXT_API_SECRET"
+
+    let cfg = mkConfig url apiKey apiSecret
+    mgr <- newTlsManager
+
+    -- Read-only remote method call:
+    userRes <- getMethodCall @Text mgr cfg "frappe.auth.get_logged_user" []
+    case userRes of
+      Ok _ _ user -> putStrLn $ "Logged in as: " ++ unpack user
+      err -> putStrLn $ "error: \n" ++ showJsonResponsePretty err
+
+    -- Remote method call that writes to the database:
+    tagRes <- postMethodCall @Text mgr cfg "frappe.desk.doctype.tag.tag.add_tag"
+                [ ("dt", Just "Issue")
+                , ("dn", Just "ISS-2026-00001")
+                , ("tag", Just "example tag")
+                ]
+    case tagRes of
+      Ok _ _ _ -> putStrLn "Tag added."
+      err -> putStrLn $ "error: \n" ++ showJsonResponsePretty err
+  ```
+
+  ``` bash
+  . .env
+  stack runhaskell --package http-client-tls example3.hs
+  ```
+
+  questions:
+
+  1.  reuse ApiResponse type? it currently doesn't handle exceptions
+      explicitly but it might be useful.
+  2.  how to pass args to method calls?
+  3.  how to pass the method name? `IsMethodCall[Result]` class? or
+      explicitly?
+  4.  how to handle possible return value variants? like
+      `data CallRes1 = Found Int | NotFound String`. could be done by just
+      1 variant (and the models approach) with null-able fields.
+
+  proposals:
+
+  1.  pass method name explicitly
+  2.  reuse `ApiResponse` (no explicit handling of exceptions because most
+      exceptions are probably triggered by invalid params)
+  3.  no `IsMethodCall` class because there might often be primitive
+      return types like a number or a string. wrapping these with newtype
+      only to implement instances for them is too much.
+
   ## Scope and Limits
 
   - Only [token-based
     authentication](https://docs.frappe.io/framework/user/en/api/rest#1-token-based-authentication)
     is supported.
-  - [Remote Method
-    Calls](https://docs.frappe.io/framework/user/en/api/rest#remote-method-calls)
-    are not yet supported.
   - [File
     Uploads](https://docs.frappe.io/framework/user/en/api/rest#file-uploads)
     are not yet supported.
@@ -335,7 +416,7 @@ description: |
 
   Example models file:
 
-  ``` plain
+  ```
   SalesOrder
     name Text
     total Double
@@ -361,50 +442,44 @@ description: |
     Required item_code item_name is_purchase_item is_sales_item is_stock_item
   ```
 
-  ``` example
-  $ ./scripts/gen-openapi-yaml.sh models > openapi.yaml
-  $ openapi3-code-generator-exe \
-      --specification openapi.yaml \
-      --package-name erpnext-api-client-models \
-      --module-name ERPNextAPI \
-      --force --output-dir api-client/
-  $ tree api-client/
-  api-client/
-  ├── erpnext-api-client-models.cabal
-  ├── src
-  │   ├── ERPNextAPI
-  │   │   ├── Common.hs
-  │   │   ├── Configuration.hs
-  │   │   ├── Operations
-  │   │   │   └── DummyOperation.hs
-  │   │   ├── SecuritySchemes.hs
-  │   │   ├── TypeAlias.hs
-  │   │   ├── Types     <---- here are the generated types
-  │   │   │   ├── SalesOrder.hs
-  │   │   │   ├── SalesOrderItem.hs
-  │   │   │   ├── Item.hs
-  │   │   └── Types.hs
-  │   └── ERPNextAPI.hs
-  └── stack.yaml
-  ```
+      $ ./scripts/gen-openapi-yaml.sh models > openapi.yaml
+      $ openapi3-code-generator-exe \
+          --specification openapi.yaml \
+          --package-name erpnext-api-client-models \
+          --module-name ERPNextAPI \
+          --force --output-dir api-client/
+      $ tree api-client/
+      api-client/
+      ├── erpnext-api-client-models.cabal
+      ├── src
+      │   ├── ERPNextAPI
+      │   │   ├── Common.hs
+      │   │   ├── Configuration.hs
+      │   │   ├── Operations
+      │   │   │   └── DummyOperation.hs
+      │   │   ├── SecuritySchemes.hs
+      │   │   ├── TypeAlias.hs
+      │   │   ├── Types     <---- here are the generated types
+      │   │   │   ├── SalesOrder.hs
+      │   │   │   ├── SalesOrderItem.hs
+      │   │   │   ├── Item.hs
+      │   │   └── Types.hs
+      │   └── ERPNextAPI.hs
+      └── stack.yaml
 
   To include the generated model types in your stack project:
 
   Add to your `stack.yaml`:
 
-  ``` example
-  extra-deps:
-  - …
-  - ./api-client/
-  ```
+      extra-deps:
+      - …
+      - ./api-client/
 
   In your `package.yaml`:
 
-  ``` example
-  dependencies:
-  - …
-  - erpnext-api-client-models
-  ```
+      dependencies:
+      - …
+      - erpnext-api-client-models
 
   In your Haskell code:
 
@@ -431,33 +506,35 @@ description: |
     (or `Null` in Haskell).
 
   - Fields **not** listed after `Required` become `Maybe` meaning that the
-    fields are optional and `Nothing` will be left out in the JSON
+    fields are optional. `Nothing` will be left out in the JSON
     representation.
 
   Type level:
 
-  ``` example
-  Project
-    name Text
-    project_name Text
-    status Text
-    project_type Text Maybe
-    Required name project_name
+      -- DocType definition model:
 
-  data Project = Project
-    { projectName :: Text
-    , projectProject_name :: Text
-    , projectStatus :: Maybe Text
-    , projectProject_type :: Maybe (Nullable Text)
-    } deriving (Show, Eq)
+      Project
+        name Text
+        project_name Text
+        status Text
+        project_type Text Maybe
+        Required name project_name
 
-  data ProjectPartial = ProjectPartial
-    { projectPartialName :: Maybe Text
-    , projectPartialProject_name :: Maybe Text
-    , projectPartialStatus :: Maybe Text
-    , projectPartialProject_type :: Maybe (Nullable Text)
-    } deriving (Show, Eq)
-  ```
+      -- Generated Haskell record types:
+
+      data Project = Project
+        { projectName :: Text
+        , projectProject_name :: Text
+        , projectStatus :: Maybe Text
+        , projectProject_type :: Maybe (Nullable Text)
+        } deriving (Show, Eq)
+
+      data ProjectPartial = ProjectPartial
+        { projectPartialName :: Maybe Text
+        , projectPartialProject_name :: Maybe Text
+        , projectPartialStatus :: Maybe Text
+        , projectPartialProject_type :: Maybe (Nullable Text)
+        } deriving (Show, Eq)
 
   For each DocType, two types are generated, e.g. `Project` and
   `ProjectPartial`. The `*Partial` version has no required fields i.e. all
@@ -465,20 +542,16 @@ description: |
 
   Value level:
 
-  ``` example
-  Project                                             {
-    { projectName = "PROJ-001"                          "name": "PROJ-001",
-    , projectProject_name = "My Project"      =>        "project_name": "My Project",
-    , projectStatus = Nothing
-    , projectProject_type = Just Null                   "project_type": null
-    }                                                 }
-  ```
+      Project                                             {
+        { projectName = "PROJ-001"                          "name": "PROJ-001",
+        , projectProject_name = "My Project"      =>        "project_name": "My Project",
+        , projectStatus = Nothing
+        , projectProject_type = Just Null                   "project_type": null
+        }                                                 }
 
-  ``` example
-  mkProjectPartial                                    {
-    { projectProject_name = Just "My Project 2"   =>    "project_name": "My Project"
-    }                                                 }
-  ```
+      mkProjectPartial                                    {
+        { projectProject_name = Just "My Project 2"   =>    "project_name": "My Project"
+        }                                                 }
 
   ## Note on TLS problems
 
@@ -513,9 +586,9 @@ description: |
   stack runhaskell --package crypton-connection --package http-client-tls example1.hs
   ```
 description-type: markdown
-hash: 3edb74ca5e9998eea357f5c14679129dd76527326e0e6d3c2fb8f9dee65aa1fc
+hash: 649147522197da44f41ee5cb682401249a5468209b021eb1a3fb2c9e51bc2bee
 homepage: https://github.com/schoettl/erpnext-api-client
-latest: 0.3.0.0
+latest: 0.4.0.0
 license-name: MIT
 maintainer: jakob.schoettl@intensovet.de
 synopsis: Generic API client library for ERPNext
