@@ -1,0 +1,238 @@
+all-versions:
+- 0.1.0.0
+author: Iustin Pop <iustin@k1024.org>
+basic-deps:
+  base: '>=4.20 && <5'
+  deepseq: '>=1.4 && <1.7'
+  psqueues: '>=0.2.7 && <0.3'
+changelog: |
+  ## Version 0.1.0.0
+
+  *released Fri, 18 Dec 2026*
+
+  Initial release of `weighted-lru-cache` (`0.1.0.0`):
+
+  * Pure, weight-bounded LRU cache in `Data.Cache.WeightedLRU` backed by
+    `OrdPSQ` (`psqueues`), with strict structure and unpacked weights
+    and lazy values.
+  * Configurable `Oversized` policy (`Refuse` or `KeepAlone`), chosen at
+    construction so `insert` and `setLimit` always agree.
+  * Full view and non-view API (`empty`, `fromList`, `limit`,
+    `oversized`, `total`, `size`, `null`, `lookup`, `peek`, `member`,
+    `insert`, `insertView`, `delete`, `deleteView`, `pop`, `clear`,
+    `setLimit`, `setLimitView`, `toList`) with `Eq`, `Show`, `Functor`,
+    and `NFData` instances.
+  * Overflow-free eviction arithmetic, `HasCallStack` errors on negative
+    weights/limits, and automatic `Int64` tick counter renumbering.
+  * Model-based QuickCheck test suite, `tasty-bench` benchmarks (with an
+    optional `compare-benchmarks` flag comparing against `lrucache` and
+    `lrucaching`), and compiled README examples.
+
+  For the rationale for this package, please see the README.md file.
+changelog-type: markdown
+description: |
+  # weighted-lru-cache
+
+  A small, pure Haskell LRU cache where each entry carries a caller-supplied
+  `Weight`, and least recently used entries are evicted until the total weight
+  fits within a configured limit.
+
+  A plain entry-count limit works well when entries have similar cost, but fails
+  when one entry can be orders of magnitude larger than another (for example,
+  decoded images by byte size, parsed files by file size, or search results by
+  row/item count). `weighted-lru-cache` bounds the sum of entry weights instead,
+  while keeping a small dependency footprint (`base`, `psqueues`, `deepseq`) and
+  no built-in concurrency policy.
+
+  [![CI](https://github.com/iustin/weighted-lru-cache/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iustin/weighted-lru-cache/actions/workflows/ci.yml)
+  [![Codecov](https://img.shields.io/codecov/c/github/iustin/weighted-lru-cache)](https://codecov.io/gh/iustin/weighted-lru-cache)
+
+  ## Examples
+
+  ### Caching decoded images by byte size (`IORef` + `Refuse`)
+
+  Store the cache in an `IORef` updated with `atomicModifyIORef'`, and force each
+  decoded value before inserting so unevaluated thunks are never retained inside
+  the cache. Adding a fixed per-entry overhead (here `128` bytes) prevents
+  zero-byte payloads from growing the entry count without bound:
+
+  ```haskell
+  newtype ImageCache = ImageCache (IORef (LRU.WeightedLRU FilePath BS.ByteString))
+
+  newImageCache :: Int -> IO ImageCache
+  newImageCache maxBytes = ImageCache <$> newIORef (LRU.empty LRU.Refuse maxBytes)
+
+  fetchImage :: ImageCache -> FilePath -> IO BS.ByteString -> IO BS.ByteString
+  fetchImage (ImageCache ref) path decodeImage = do
+    mHit <- atomicModifyIORef' ref $ \c -> case LRU.lookup path c of
+      Nothing      -> (c, Nothing)
+      Just (bs, c') -> (c', Just bs)
+    case mHit of
+      Just bs -> pure bs
+      Nothing -> do
+        bs <- decodeImage >>= evaluate
+        let !weight = 128 + BS.length bs
+        atomicModifyIORef' ref $ \c -> (LRU.insert path weight bs c, ())
+        pure bs
+  ```
+
+  ### Caching variable-size search results (`KeepAlone`)
+
+  When a single query can legitimately return more items than the cache's total
+  budget (for example, an "all pictures" search in a photo library), `KeepAlone`
+  keeps that entry alone instead of refusing it and recomputing it on every
+  request, while normal searches share the remaining budget:
+
+  ```haskell
+  type PictureId = Int
+  type SearchResult = Map.Map PictureId String
+
+  newtype SearchCache = SearchCache (IORef (LRU.WeightedLRU String SearchResult))
+
+  newSearchCache :: Int -> IO SearchCache
+  newSearchCache maxPictures =
+    SearchCache <$> newIORef (LRU.empty LRU.KeepAlone maxPictures)
+
+  lookupOrSearch :: SearchCache -> String -> IO SearchResult -> IO SearchResult
+  lookupOrSearch (SearchCache ref) query runSearch = do
+    mHit <- atomicModifyIORef' ref $ \c -> case LRU.lookup query c of
+      Nothing        -> (c, Nothing)
+      Just (res, c') -> (c', Just res)
+    case mHit of
+      Just res -> pure res
+      Nothing  -> do
+        res <- runSearch >>= evaluate
+        let !weight = max 1 (Map.size res)
+        atomicModifyIORef' ref $ \c -> (LRU.insert query weight res c, ())
+        pure res
+  ```
+
+  ## Key semantics
+
+  - **Oversized entries (`Oversized`):** chosen once at `empty` / `fromList` so
+    `insert` and `setLimit` always agree:
+    - `Refuse`: entries heavier than `limit` are not stored; if the key was
+      already present, its old entry is removed so stale values never survive a
+      refused update. Invariant: `total c <= limit c`.
+    - `KeepAlone`: an entry heavier than `limit` evicts everything else and is
+      stored alone. Invariant: `total c <= limit c || size c == 1`.
+  - **Zero weights:** allowed, and never cause eviction on their own (except when
+    inserted next to a single oversized entry under `KeepAlone`). For workloads
+    that can produce empty payloads, pass `max 1 w` or `entryOverhead + w` (which
+    caps entry count at `limit / entryOverhead`).
+  - **Negative weights or limits:** raise `error` with `HasCallStack`. Callers
+    that want a total interface can clamp with `max 0 w` or `max 1 w`.
+  - **Strictness & concurrency:** structure and weights are strict; values are
+    stored lazily. For shared mutable state, prefer `IORef` with
+    `atomicModifyIORef'` (or sharded `MVar`s) over `TVar` under high concurrent
+    read + variable-weight eviction workloads, since every `lookup` hit updates
+    recency order.
+
+  ### Comparison with `lrucache` and `lrucaching`
+
+  Passing weight `1` for every entry (with `Refuse` and `limit >= 1`) gives
+  standard count-bounded LRU semantics matching both packages:
+
+  - **vs. `lrucache`:** same `Ord k` keys, lazy values, tick-independent `Eq`,
+    and comparable speed, plus `limit = 0`, `setLimit`, `peek`/`member`/`clear`,
+    `NFData`, and a round-tripping `Show` (without `Foldable`/`Traversable`,
+    unbounded `Nothing` limits, or `IO` wrappers).
+  - **vs. `lrucaching`:** requires only `Ord k` instead of `(Hashable k, Ord k)`,
+    keeps values lazy rather than WHNF-strict, ignores internal ticks in `Eq`,
+    supports `limit = 0`, and provides a fuller pure API (without `IO`/finalizer
+    wrappers or `HashPSQ`'s faster hash lookups).
+
+  ## Why another LRU cache (and AI involvement)
+
+  This library came about as I was working on another application of mine that is
+  using `lrucaching`, and was debating how to handle the fact that I had to pin
+  `lrucaching` for a long while (it only recently re-entered Stackage, and was not
+  yet in LTS), plus bounds changes took months to be accepted. The other
+  alternative was `lrucache`, which was in Stackage, but had no recent release and
+  was kept alive via Hackage bound revisions.
+
+  Claude suggested a home-grown replacement is easy to do, if wanted or if
+  `lrucache` stopped working, at which point I asked the key question: "If we
+  do our own version, could we build one that is better suited to our target
+  usage?" And this triggered the investigation on the weighted approach.
+
+  I discussed _at length_ the design plan and various options with Claude, and
+  afterwards, Gemini 4 Neon implemented the library, test suite, benchmarks, and
+  documentation. I personally reviewed the library code (less thoroughly the test
+  suite), which led to several simplifications. Afterwards, Gemini 4 Carbon and
+  Claude Opus 5.5 independently ran adversarial reviews of the implementation,
+  tests, and CI, uncovering a GHC 9.12+ test compatibility issue, missing
+  `INLINABLE` pragmas, a lazy return thunk in `lookup`, and several test and
+  documentation gaps, all of which were subsequently fixed.
+
+  The code was written, and will continue to be maintained, via AI models. Quality
+  pull requests are of course welcome, and to avoid the problems of outdated
+  GHC/package versions, I intend to be proactive in keeping this library well
+  maintained, as long as the repository is not marked archived.
+
+  ## Building, testing, and benchmarking
+
+  ```sh
+  cabal build all --enable-tests --enable-benchmarks
+  cabal test all --enable-tests --test-show-details=direct
+  cabal haddock all
+  cabal bench weighted-lru-cache-bench
+  ```
+
+  To run the optional comparison benchmark against `lrucache` and `lrucaching`:
+
+  ```sh
+  cabal bench weighted-lru-cache-compare -f compare-benchmarks
+  ```
+
+  Sample measurements on `aarch64-linux` (GHC 9.10.3, `-O1`, `Int` keys, unit weights):
+
+  | Entries | Operation        | `weighted-lru-cache` (`OrdPSQ`) | `lrucache` (`Data.Map`) | `lrucaching` (`HashPSQ`) |
+  | ------- | ---------------- | ------------------------------: | ----------------------: | -----------------------: |
+  | 10      | `lookup/hit`     |                          212 ns |                  197 ns |                    88 ns |
+  | 10      | `insert/evict-1` |                          161 ns |                  248 ns |                    80 ns |
+  | 1,000   | `lookup/hit`     |                          470 ns |                  479 ns |                   151 ns |
+  | 1,000   | `insert/evict-1` |                          542 ns |                  663 ns |                   174 ns |
+  | 100,000 | `lookup/hit`     |                          790 ns |                  774 ns |                   226 ns |
+  | 100,000 | `insert/evict-1` |                         1.00 µs |                  956 ns |                   246 ns |
+
+  `weighted-lru-cache` uses `OrdPSQ` (requiring only `Ord k`) and tracks
+  `lrucache` closely; `lrucaching` is faster on `Hashable` keys such as `Int`
+  because `HashPSQ` hashes keys into an `IntMap` radix tree.
+
+  ## Releasing
+
+  1. Update `version:` and the `source-repository this` tag in
+     `weighted-lru-cache.cabal`, and rename the `## Unreleased changes` section
+     in `CHANGES.md` to `## Version X.Y.Z.W`. Commit these changes.
+  2. Run `make release-tag`. It runs `make check-release` (verifying that the
+     version, tag, and changelog agree, no `Unreleased` section remains, and
+     `cabal check` passes), then creates the signed tag `vX.Y.Z.W`. You can run
+     `make hackage-dist` first to inspect the exact source and documentation
+     tarballs the workflow uploads.
+  3. Push the tag. The release workflow runs `make check-tag`, builds and uploads
+     a Hackage candidate, and opens a draft GitHub release using the matching
+     `CHANGES.md` section (`make release-notes`) as its notes.
+  4. Review and publish the Hackage candidate, then publish the GitHub draft.
+
+  ## License
+
+  BSD-3-Clause. See [LICENSE](LICENSE).
+description-type: markdown
+hash: f45125cc96ad6e21ff63a975e76104cdc76398b0b978e54df5d0c3c5750cdafe
+homepage: https://github.com/iustin/weighted-lru-cache
+latest: 0.1.0.0
+license-name: BSD-3-Clause
+maintainer: Iustin Pop <iustin@k1024.org>
+synopsis: Pure LRU cache limited by total entry weight
+test-bench-deps:
+  QuickCheck: '>=2.14 && <2.18'
+  base: '>=4.20 && <5'
+  bytestring: '>=0.11 && <0.13'
+  containers: '>=0.6 && <0.9'
+  deepseq: '>=1.4 && <1.7'
+  tasty: '>=1.4 && <1.6'
+  tasty-bench: '>=0.3 && <0.6'
+  tasty-hunit: '>=0.10 && <0.11'
+  tasty-quickcheck: '>=0.10 && <0.12'
+  weighted-lru-cache: '>=0'
