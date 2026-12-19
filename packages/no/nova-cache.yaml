@@ -31,6 +31,7 @@ all-versions:
 - 0.14.0.0
 - 0.14.0.1
 - 0.14.0.2
+- 0.15.0.0
 author: Devon Tomlin
 basic-deps:
   base: '>=4.22 && <5'
@@ -50,9 +51,17 @@ basic-deps:
   vector: '>=0.12 && <0.14'
   wai: '>=3.2 && <3.3'
   wai-extra: '>=3.1 && <3.2'
-  warp: '>=3.3 && <3.5'
+  warp: '>=3.4.16 && <3.5'
 changelog: |
   # Changelog
+
+  ## 0.15.0.0 - 2026-12-18
+
+  - **On POSIX, `serialiseFromPath` and `withNarSource` read a tree beneath its directories' descriptors, as upstream's dump does at 2.36.0, so a directory replaced by a symlink after a walk listed it is not followed to the symlink's target.** Both walks reached every entry by its full path, so each status read, listing and open resolved every directory on the way again, following a symlink in any of them: a directory swapped for a symlink to another directory, after its listing and before a file's open, was archived as the listed name holding the other directory's file, and 0.14.0.2's open closed only the file's own place. Each directory is now opened beneath its parent's descriptor with `O_NOFOLLOW | O_DIRECTORY` and listed through that descriptor, and an entry's status, a symlink's target and a file's open are `fstatat`, `readlinkat` and `openat` on the entry's name beneath it. Upstream's `PosixDirectorySourceAccessor` (`src/libutil/posix-source-accessor.cc` at 2.36.0) gives each directory an accessor over its own descriptor and reaches every child through `openFileEnsureBeneathNoSymlinks` (`src/libutil/unix/file-system-at.cc`). Its dump, with a directory moved aside mid-walk and a symlink put in its place, archives the file in the directory it opened, and with the directory removed fails with `path '<path>' does not exist`; before that accessor, upstream's dump followed the symlink, as `nix-store --dump` at 2.34.9 does. `serialiseFromPath` holds a directory open while it reads its entries, so it does what upstream's dump does: it archives the file the directory it listed holds, wherever that directory went, or fails with a `NarWalkError` for `WalkReadFile` when the directory was removed. `withNarSource` plans the tree the same way and then keeps only the root's descriptor, since a plan may hold more directories than a process may hold descriptors; a pull that opens a file reaches it from the root's descriptor, opening each directory on the way without following a symlink, and refuses a directory it opens again unless it has the device and inode of the directory the plan listed. So a directory moved aside after the plan and before a pull opens it again is refused by that pull with a `NarWalkError` for `WalkReadFile` naming the file, whatever stands in its place: a symlink, another directory or nothing. This is the one place `withNarSource` differs from upstream's dump at 2.36.0, which archives the file in the directory it listed; a directory removed is refused by both, though `withNarSource` takes a directory made in its place for the one the plan listed when the filesystem gives it the inode the removal freed. Holding every directory the plan listed open until its last file is pulled could take more descriptors than a process may hold, and reading the structure in the pulls instead would move its failures and the resolver's IO from before the continuation into the pulls. A walk holds one descriptor for each directory between the root and the entry it is reading, at most `narMaxDepth` of them, and closes them however it ends. The root is still reached by its path: a symlink among its ancestors is followed and a root that is a symlink is archived as one, as upstream's `makeFSSourceAccessor` reads a root. `nweCause` names the entry by its path, as before. The `unix` package binds no `fstatat`, so the walk calls it through a C shim, `cbits/nova_nar.c`, which keeps `struct stat` on the C side and is built on POSIX alone. Windows reaches an entry by its path, as before.
+  - **`ExecBitResolver` is a choice between `ExecBitFromMode`, the owner-execute bit of the mode the walk read for a regular file's type, and `ExecBitFromPath`, a function of the file's path. `defaultExecBitResolver` is `ExecBitFromMode`, so on POSIX `serialiseFromPath` and `withNarSource` take a file's executable bit from the `fstatat` that classifies it, as upstream's dump does.** `ExecBitResolver` was a function of the path, and the stock one read the bit with an `lstat` of the file's full path, which resolves every directory on the way again: with a directory moved aside after `serialiseFromPath` listed it and a symlink put in its place, 0.14 opened the file by its path as well, so it archived the contents and the executable bit of the file the symlink led to. Once the walk reads beneath its directories' descriptors, an `lstat` by the path is the one read left that follows such a symlink. Upstream's dump at 2.36.0 takes the bit from the status it classifies the entry with (`SourceAccessor::dumpPath` in `src/libutil/archive.cc`, reading `st_mode & S_IXUSR` in `src/libutil/posix-source-accessor.cc`), read beneath the directory's descriptor, so it archives the listed file's own bit. Reading by the path also refused a file whose path passes `PATH_MAX`, which upstream's dump at 2.36.0 archives, and cost a second status read for every regular file. A resolver written for 0.14 is `ExecBitFromPath` of it, and reads by the path as before, so a directory replaced by a symlink is followed there. On Windows, which has no mode bit, `ExecBitFromMode` answers from `getPermissions`, which reads the file's extension, as the stock resolver did. `ExecBitResolver` is now a data type where it was a type synonym, which breaks the library's API, which is why this is a major version.
+  - **The NAR parser refuses an archive with a `NarParseError`: `NarFail` in `NovaCache.NAR.Stream` carries one, and `deserialise` in `NovaCache.NAR` returns one. A symlink target that is empty or holds NUL is refused as `NarInvalidSymlinkTarget`, carrying the target, and every other refusal is `NarMalformed`, with the words it had before.** Both carried a `String`, so a caller could tell an invalid symlink target from the parser's other refusals only by matching its text, and that was two texts for one refusal: upstream's parser at 2.36.0 refuses an empty target and one holding NUL alike, as `bad archive: NAR contains invalid symlink target` (`parse` in `src/libutil/archive.cc`), so a consumer that reports a refused archive in upstream's words needs this refusal by its type. `NarFail`'s field and `deserialise`'s failure change type, which breaks the library's API, which is why this is a major version.
+  - **`nova-cache-server` finishes the requests it is serving when it receives SIGTERM, for at most 30 seconds, and then exits.** A stop ended the process at once, so every download in progress was cut. On SIGTERM the server stops accepting connections and Warp serves the requests in flight to their end; `deploy/nova-cache.service` gives the stop 45 seconds, so systemd does not end the server first. The Warp bound is now `>= 3.4.16`: from 3.4.13 a graceful shutdown does not wait on idle keep-alive connections, and 3.4.16 counts a connection from its accept, so one accepted as the stop begins is served. Windows has no SIGTERM, and the server stops there as before.
+  - **A request made while the public cache's server restarts is answered once the server is back, not refused: `deploy/Caddyfile` makes Caddy hold the request for up to 45 seconds.** A deploy stopped the server before it started the new one, and Caddy answered every request in that time with an error. The deploy now requires the host's Caddy to be the pinned version and to accept the Caddyfile before it changes anything, installs the file and reloads Caddy when it differs, which keeps the connections Caddy holds, and only then restarts the server. CI's smoke test starts the pinned Caddy with the Caddyfile and checks that a GET and a PUT made while the server is stopped are held and answered once it starts, that a download in progress when Caddy reloads finishes, and that when the server is restarted under a download its port is refused at once, a GET and a PUT made then are answered after the restart, and the stop ends without systemd killing the server.
 
   ## 0.14.0.2 - 2026-12-09
 
@@ -520,13 +529,16 @@ description: |
   it with unauthenticated writes and removals, for local testing only.
 
   `GET /` answers a line of plain text. `--root-page FILE` serves `FILE` there
-  as HTML instead, such as a page about the cache; the server reads it once at
-  startup and refuses to start if it cannot.
+  as HTML instead, such as a page about the cache.
 
   The protocol lives in the `NovaCache.Server` library module as a WAI
   `Application`, so the cache can be embedded in another server with its own
   root page. The bundled executable is one such embedding. One server serves a
   store directory: it orders its own removals against its own uploads.
+
+  [Run a binary cache](https://github.com/Novavero-AI/nova-cache/blob/main/docs/guides/run-a-cache.md) sets up a server, its keys
+  and its removals, and [the HTTP API](https://github.com/Novavero-AI/nova-cache/blob/main/docs/reference/http-api.md) lists every
+  endpoint, its authentication and its responses.
 
   ### Configuration
 
@@ -535,128 +547,19 @@ description: |
   | `PORT` | Listen port (default: 5000; also `--port`) |
   | `HOST` | Bind host (default: all interfaces; also `--host`) |
   | `NIX_CACHE_DIR` | Store directory (default: `./nix-cache`; also `--store`) |
-  | `CACHE_API_KEY` | Bearer token for the requests marked authenticated below. The server refuses to start without it unless `--allow-open-writes` is passed. |
+  | `CACHE_API_KEY` | Bearer token for the requests [the HTTP API](https://github.com/Novavero-AI/nova-cache/blob/main/docs/reference/http-api.md) marks as needing the write key. The server refuses to start without it unless `--allow-open-writes` is passed. |
   | `SIGNING_KEY_FILE` | Ed25519 secret key file for server-side narinfo signing |
   | `LOG_REQUESTS` | Set to `0` to disable request logging |
-
-  ### Endpoints
-
-  | Method | Path | Description |
-  | --- | --- | --- |
-  | `GET` | `/` | A line of plain text, or the `--root-page` file |
-  | `GET` | `/nix-cache-info` | Cache metadata |
-  | `GET` | `/narinfo-hashes` | All cached narinfo hashes, newline-delimited (authenticated) |
-  | `GET` | `/<hash>.narinfo` | Fetch a narinfo |
-  | `GET` | `/nar/<file>` | Fetch a NAR (streamed from disk) |
-  | `PUT` | `/<hash>.narinfo` | Upload a narinfo (authenticated, validated; refused unless the NAR its `URL` names is stored with its `FileSize` and `FileHash`) |
-  | `PUT` | `/nar/<file>` | Upload a NAR (authenticated, streamed to disk) |
-  | `DELETE` | `/<hash>.narinfo` | Remove a narinfo; its NAR stays until a reclaim (authenticated) |
-  | `GET` | `/reclaim` | List what `POST /reclaim` would remove (authenticated) |
-  | `POST` | `/reclaim` | Remove the NARs no narinfo names and abandoned uploads (authenticated) |
-  | `POST` | `/nar/<file>/uploads` | Begin a multipart upload of a NAR (authenticated) |
-  | `PUT` | `/nar/<file>/uploads/<id>/<n>` | Upload part `n` of it (authenticated, streamed to disk) |
-  | `POST` | `/nar/<file>/uploads/<id>` | Complete it: join the parts into `nar/<file>` (authenticated) |
-
-  `HEAD` is answered wherever `GET` is.
-
-  ### Uploading a NAR in parts
-
-  A proxy in front of the server can refuse a request body over its own limit,
-  as Cloudflare does over 100 MB on its Free and Pro plans. A NAR over such a
-  limit is uploaded in parts, one request each:
-
-  1. `POST /nar/<file>/uploads` answers `201` with the upload's id, followed by
-     a newline, as the body, and `Location: uploads/<id>`.
-  2. `PUT /nar/<file>/uploads/<id>/<n>` sends part `n` as the body. Parts are
-     numbered from 1 and go in order: part `n` is accepted once parts 1 to
-     `n - 1` are held. A part sent again replaces the one held, so a part whose
-     response was lost can be sent again.
-  3. `POST /nar/<file>/uploads/<id>` completes the upload. Its body declares
-     how many parts were sent and how many bytes they hold together:
-
-     ```
-     Parts: 3
-     FileSize: 107200936
-     ```
-
-     The server joins the parts into `nar/<file>` only if it holds that many
-     parts and they join to that size. Nothing of an upload is under `nar/`
-     before then. The narinfo follows as for a NAR sent in one request.
-
-  Each part is as large as the client chooses. The parts of an upload together
-  are held to the 4 GB of a single `PUT /nar/<file>`, and an upload to 10,000
-  parts.
-
-  | Status | Meaning |
-  | --- | --- |
-  | `400` | The file name, the part number or the completion body is not valid |
-  | `401` | The write key is missing or wrong |
-  | `404` | No such upload of that file: never begun, completed, or reclaimed |
-  | `409` | The part would leave a gap, or the server holds other parts or another size than the completion declares |
-  | `413` | The parts would hold more than 4 GB, the completion declares a `FileSize` over 4 GB, or its body is over 1 KB |
-
-  A part whose response is lost can be sent again. To a client that sends its
-  parts in order, a `404` or `409` for a part means the server no longer holds
-  the parts sent before it, such as an upload a reclaim removed, so it begins a new
-  upload. Completion joins the whole NAR before it answers, so its
-  response can be lost, or a retry can meet the first attempt still joining:
-  whenever the completion is answered with anything but `200`, or not at all, the
-  client uploads the narinfo, whose check of the NAR's `FileSize` and `FileHash`
-  decides whether it is stored, and begins a new upload if the narinfo is refused
-  for want of its NAR.
-
-  ### Removing entries and reclaiming NARs
-
-  `DELETE /<hash>.narinfo` removes an entry. Its NAR stays under `nar/`, still
-  served, until a reclaim removes it. A narinfo uploaded for a path the cache
-  holds replaces the entry, as for a smaller encoding of the same NAR, and the
-  NAR the old narinfo named likewise stays until a reclaim.
-
-  A reclaim removes the NARs no narinfo names, and the multipart uploads nothing
-  has been written to, once each is old enough. `GET /reclaim` lists what
-  `POST /reclaim` removes. Both answer with a report in plain text.
-
-  ```bash
-  auth="Authorization: Bearer $CACHE_API_KEY"
-  curl -fsS -X DELETE -H "$auth" https://cache.example/<hash>.narinfo  # remove an entry
-  curl -fsS -H "$auth" https://cache.example/reclaim                   # list
-  curl -fsS -X POST -H "$auth" https://cache.example/reclaim           # remove
-  ```
-
-  - A NAR or an upload is eligible once it is at least `min-age-hours` old
-    (default 336, two weeks), measured from its modification time, as in
-    `POST /reclaim?min-age-hours=24`. A NAR is unreferenced until its push sends
-    the narinfo, and a push can run for hours. Any other query is refused with
-    `400`.
-  - If any narinfo cannot be read or parsed, or its `URL` is not `nar/<file>`,
-    the reclaim answers `409` naming those narinfos and removes nothing: the NAR
-    such a narinfo names is unknown, so no NAR can be called unreferenced.
-  - If the store holds NARs and no narinfo at all, the reclaim answers `409` and
-    removes nothing: a store that lost its narinfos looks the same as one whose
-    every NAR is unreferenced. Removing every entry leaves a store like that;
-    stop the server to remove its NARs.
-  - A reclaim can run while pushes are in progress. A narinfo is never stored
-    naming a NAR the reclaim removes, and a NAR uploaded during a reclaim is
-    kept. A narinfo that arrives for a NAR the reclaim removed is refused, as
-    when a client skipped uploading a NAR the cache held, which upstream's
-    `nix copy` does; the client's next attempt uploads the NAR.
-  - Uploads wait while a reclaim or a `DELETE` runs, and a reclaim reads every
-    narinfo, so on a store with many entries a reclaim holds pushes up for as
-    long as that read takes.
-  - A Nix client holding a narinfo that names a removed NAR treats it as a
-    missing substitute and tries its next substituter.
-  - A removal that fails is reported for that file, and the reclaim answers
-    `500`.
 
   ### Public cache
 
   A public instance runs at `cache.novavero.ai`. CI publishes to it from the
-  main branch of [nova-pkgs](https://github.com/Novavero-AI/nova-pkgs), the
-  Windows package set nova-nix builds: the toolchain the set builds from
+  main branch of [nova-pkgs](https://github.com/Novavero-AI/nova-pkgs), a
+  package set for Windows that nova-nix builds: the toolchain the set builds from
   [stage0-pe32](https://github.com/Novavero-AI/stage0-pe32)'s 1,623-byte seed,
-  the closure of its `hello` recipe, and every source the set fetches. To use
-  it from Nix, add it to `/etc/nix/nix.conf`. On a multi-user install, Nix
-  ignores substituters set by users it does not trust.
+  the closure of its `hello` recipe, its Rust toolchain, and every source the
+  set fetches. To use it from Nix, add it to `/etc/nix/nix.conf`. On a
+  multi-user install, Nix ignores substituters set by users it does not trust.
 
   ```
   extra-substituters = https://cache.novavero.ai
@@ -673,15 +576,23 @@ description: |
   cabal test -f server --enable-tests --ghc-options="-Werror"
   ```
 
+  ## Contributing
+
+  See [CONTRIBUTING.md](https://github.com/Novavero-AI/nova-cache/blob/main/CONTRIBUTING.md).
+  Planned work is on the [Nova roadmap](https://github.com/orgs/Novavero-AI/projects/1).
+  Report security issues privately through
+  [GitHub's vulnerability reporting](https://github.com/Novavero-AI/nova-cache/security/advisories/new),
+  not in a public issue.
+
   ## License
 
   Apache-2.0. See
   [LICENSE](https://github.com/Novavero-AI/nova-cache/blob/main/LICENSE) and
   [NOTICE](https://github.com/Novavero-AI/nova-cache/blob/main/NOTICE).
 description-type: markdown
-hash: b3c168ced6b0c80d3238ee417fdfba4f21e731b43f94b710402ded4871f83698
+hash: 065916f9fdf76d5f1268a7894726fadd5a6c57173b0de459d7aa3476cd66916d
 homepage: https://github.com/Novavero-AI/nova-cache
-latest: 0.14.0.2
+latest: 0.15.0.0
 license-name: Apache-2.0
 maintainer: devon.tomlin@novavero.ai
 synopsis: 'Nix binary cache protocol: NAR, narinfo, signing and a WAI server'
