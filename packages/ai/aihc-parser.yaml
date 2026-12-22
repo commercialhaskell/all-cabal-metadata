@@ -22,6 +22,7 @@ all-versions:
 - 9.0.0.1
 - 9.0.0.2
 - 9.0.0.3
+- 10.0.0.0
 author: David Himmelstrup
 basic-deps:
   base: '>=4.19 && <5'
@@ -38,6 +39,70 @@ changelog: |
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   ## [Unreleased]
+
+  ## [10.0.0.0] - 2026-12-22
+
+  ### Fixed
+
+  - Apply the layout rule in parentheses, brackets, and TH quotes, as GHC does.
+    Before, a bracket stopped the layout rule until its close.
+    Thus the parsers accepted a line in a bracket that is not to the right of the enclosing block, such as `x = (1` or `import Data.List (` with the `)` in column 1 of the next line.
+    Now this is an error. Explicit braces, such as those of a record, still stop the layout rule.
+    The new rule also applies to a block that opens in a bracket: it must be to the right of the block around the bracket.
+    After a missing closing bracket, the parsers now find the error at the end of the item. Before, they read into the next items.
+  - Open the block of a module without a header at a declaration pragma, as GHC does.
+    Before, the block opened at the token after the pragma. Thus the parsers gave an error for `{-# INLINE f #-}; f = 1` with `g = 2` in column 1 of the next line.
+    File-header pragmas, such as `LANGUAGE` and `OPTIONS_GHC`, and pragmas that GHC does not know do not open the block.
+    A declaration pragma before the `module` keyword is now an error, as in GHC. Before, the parsers ignored the pragma.
+  - Accept an or-pattern whose alternatives have a new line at the indentation of the enclosing block between them, and no `;`.
+  - Accept an or-pattern without parentheses in a case alternative, as GHC does.
+    For example, the parsers now accept `case x of { A; B -> 1 }`. This also applies to `\case` and to a `case` command.
+  - Do not apply the layout rule to the token directly after `if`, or to the `{` directly after a layout keyword such as `do`.
+    Before, the parsers gave an error for `x = if` followed by `a then b else c` in column 1 of the next line. GHC accepts this form.
+  - Give an error for a `case` block in a TH declaration quote that is not to the right of the declarations of the quote.
+  - Give an error for a float literal with an exponent of more than 100000, or less than -100000.
+    Before, a literal such as `1e-9999999999` used all the time and the memory, because the value is an exact `Rational`.
+    Also, a very large exponent of a hexadecimal float gave an incorrect value.
+  - Read open parentheses, brackets, and braces without a close in linear time in a pattern.
+    Before, the time was quadratic. For example, a declaration with 800 open parentheses took some seconds.
+  - End the source span of an implicit layout block at the last token of the block.
+    Before, a virtual `}` before a new line, a closing delimiter, or a keyword such as `in` had the span of the next token.
+    Thus the span of a block, and of each construct that ends with a block, went into the next token.
+    For example, in `f = do x` followed by `g = 1` on the next line, the span of `f` ended in `g`.
+    The fix also applies to a block that the parse-error rule closes. For example, in `[do x, do y]`, the span of the first `do` block ended at the comma.
+    An empty block that the parse-error rule closes now also ends at the token before it. For example, in `[case x of, 1]`, the span of the `case` expression ended at the comma.
+    If the last item of such a block is a pragma, the block now ends at the pragma. For example, in a class with the line `{-# INLINE f #-} f = g`, the span of the class ended before the pragma.
+  - Give a pragma declaration, a class pragma item, and an instance pragma item the span of the pragma.
+    Before, the span was empty, at the start of the token after the pragma or at the start of the pragma.
+  - Do not add parentheses around a TH splice of a qualified variable before a record dot.
+    The pretty printer now prints `$A.x.field`, not `($A.x).field`.
+    GHC parses the two forms as the same field access.
+
+  ### Changed
+
+  - **Breaking:** Put a `PParen` around the `POr` of an or-pattern in parentheses.
+    `(A; B)` is now `PParen (POr [A, B])`, and a `POr` without a `PParen` has no parentheses. Before, `(A; B)` was `POr [A, B]`.
+  - Add the public sublibrary `aihc-parser:flat`.
+    It has a second parser for the full grammar, in the module `Aihc.Parser.Flat`. It makes the same AST as the main parser, with the same source spans.
+    On the Stackage benchmark, it uses approximately a quarter of the time of the main parser, and approximately an eighth of the allocations.
+    The functions of `Aihc.Parser` do not use the flat parser, and the main library does not include it.
+    - `parseModule`, `parseDecl`, `parseExpr`, `parsePattern`, `parseType`, and `parseSignatureType` have the same names, arguments, and result types as the functions of `Aihc.Parser`.
+    - `parseModuleImports` parses only the module header and the imports.
+    - `readModuleHeaderExtensions` reads only the LANGUAGE and OPTIONS pragmas at the top of a module.
+    - After an error in an import or a declaration, `parseModule` continues at the next top-level item. An error tells what the parser expected, and in which context.
+    - It gives no warnings and no token trace.
+  - Add the `flat` parser to `aihc-parser-bench`.
+    The option `--parser flat` measures it, and the option `--lexer-only` also measures its lexer.
+    The `report` command measures it too, and it now gives the count of files that each parser parsed without an error.
+  - Add the option `--task` to the `bench` command of `aihc-parser-bench`.
+    The task `extensions` measures how fast a parser reads the LANGUAGE pragmas from the source before CPP.
+    The task `imports` measures how fast a parser parses the module header and the imports.
+    The default task `module` parses all of the module, as before.
+    The JSON and CSV output now have the task.
+  - Make the fields of the AST types in `Aihc.Parser.Syntax` strict, except the source span and the declarations of `Module`.
+    A parser now calculates each strict field before it makes the constructor, thus it makes no thunk for the field.
+    `parseModule` still parses the declarations only when you use them. Thus you can read the header and the imports quickly.
+    If you make an AST value with a strict field that has no value, such as `undefined`, the program now stops when it makes the value.
 
   ## [9.0.0.3] - 2026-12-20
 
@@ -596,9 +661,9 @@ description: |-
   The package is validated with golden tests and oracle-backed differential
   tests against GHC.
 description-type: haddock
-hash: 927435c40e37ca406819e93793b203c9a88a8fd56dc4de084a5621b2a43f141b
+hash: 91cda9d96974b66eb723a21bde7e8d46343568d69b4efeb513b1f67b8a43efcd
 homepage: https://github.com/ai-haskell-compiler/aihc-parser
-latest: 9.0.0.3
+latest: 10.0.0.0
 license-name: Unlicense
 maintainer: lemmih@gmail.com
 synopsis: Haskell parser
@@ -608,6 +673,7 @@ test-bench-deps:
   QuickCheck: '>=2.14 && <2.20'
   aeson: '>=2.0 && <2.4'
   aihc-cpp: '>=2.0 && <2.1'
+  array: '>=0.5.4 && <0.6'
   base: '>=4.19 && <5'
   bytestring: '>=0.10.8 && <0.13'
   containers: '>=0.5 && <0.9'
@@ -618,7 +684,7 @@ test-bench-deps:
   haskell-src-exts: '>=1.23 && <1.25'
   megaparsec: '>=9.0 && <10'
   prettyprinter: '>=1.7 && <1.8'
-  tasty: '>=1.5 && <1.6'
+  tasty: '>=1.5.4 && <1.6'
   tasty-hunit: '>=0.10 && <0.11'
   tasty-quickcheck: '>=0.11.1 && <0.12'
   template-haskell: '>=2.18 && <2.25'
