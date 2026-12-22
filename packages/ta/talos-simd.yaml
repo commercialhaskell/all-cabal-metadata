@@ -1,0 +1,324 @@
+all-versions:
+- 0.1.0.0
+author: Callan McGill
+basic-deps:
+  base: '>=4.23 && <5'
+  bytestring: '>=0.12 && <0.13'
+  deepseq: '>=1.4 && <1.6'
+  ghc-prim: '>=0.14 && <0.15'
+changelog: |
+  # Changelog
+
+  ## 0.1.0.0
+
+  * Initial release of `talos-simd`.
+  * `Data.Talos.Simd.Buffer`: 64-byte-aligned, ASCII-space-padded `PaddedBuffer`
+    with `Eq`, `Show`, `NFData`, UTF-8 `IsString`, `stripBomBS`,
+    `fromByteString`, `fromByteStringStripBom`, `fromByteStringIO`,
+    `fromByteStringPair`, `fromByteStringPairIO`, `readPaddedFile`,
+    `toByteString`, and `sliceToByteString`.
+  * `Data.Talos.Simd.Vec16` & `Data.Talos.Simd.Swar`: 128-bit `Word8X16#` SIMD
+    primitives (GHC >= 10.0, with a `-f-simd` stub for GHCi/HLS) and 64-bit
+    borrow-free SWAR primitives for byte matching, movemask reduction, ASCII
+    fast-path checks, and first-match lane indexing.
+  * `Data.Talos.Simd.BitLogic`: 64-bit block bitmask helpers (`w64#`,
+    `validBlockMask#`, `prefixXor#`, `escapeStep#`, `fastPopCnt64#`,
+    `writeBitIndexes#`).
+  * `Data.Talos.Simd.Utf8`: RFC 3629 UTF-8 state-machine validators
+    (`Utf8Accept#`, `Utf8Reject#`, `stepUtf8#`, `validateUtf8Block#`,
+    `validateUtf8Block64#`, `validateUtf8Range#`, `validateUtf8BS`) and
+    codepoint encoder (`writeUtf8#`).
+  * `Data.Talos.Simd.Bytes`: unboxed `ByteArray#` / `Addr#` slice comparison,
+    copying, and `Builder` helpers (`eqRawSliceAddr#`, `eqRawSliceByteArray#`,
+    `hasPrefixSliceByteArray#`, `copySliceToByteString#`,
+    `copyByteArrayBuilder#`, `encodeStaticAddr#`).
+  * `Data.Talos.Simd.Number.*`: Eisel-Lemire decimal-to-`Double` parsing
+    (`EiselLemire`), Ryu `d2s` shortest-representation `Double` formatting
+    (`Ryu`), and 2-digits-at-a-time decimal integer / `BoundedPrim` / `Builder`
+    encoders (`Decimal`).
+changelog-type: markdown
+description: |
+  # talos-simd
+
+  A pure Haskell library of foundational SIMD/SWAR/bit-parallel algorithms related to: UTF-8, buffer alignment, and exact IEEE-754 numeric primitives. It is built on top of **GHC 10's support for native 128-bit SIMD primops**, and is intended to be used as a library of basic kit which higher-level SIMD-accelerated libraries can share. It features the following implementations:
+
+  - **Exact IEEE-754 binary64 & fast decimal** (`Data.Talos.Simd.Number.*`):
+    - **Eisel-Lemire** decimal-to-`Double` parsing (`EiselLemire`): 128-bit `timesWord2#` exact round-to-nearest-even conversion.
+    - **Ryu `d2s`** shortest-representation `Double` formatting (`Ryu`): zero-allocation shortest exact decimal rendering in <= 26 bytes.
+    - **2-digits-at-a-time decimal encoding** (`Decimal`): `.rodata` pair tables + reciprocal magic-multiply `div100#` and fusable `BoundedPrim` builders.
+  - **128-bit SIMD & portable 64-bit SWAR** (`Data.Talos.Simd.Vec16`, `Data.Talos.Simd.Swar`):
+    - **`simdjson`-style 64-byte pairwise movemask reduction** (`reduce4to16#`, `finishPairMasks#`): packs 4×16-byte `Word8X16#` masks into 64-bit bitmasks via `UZP1`/`UZP2` + OR.
+    - **Branchless byte classification & lane search** (`eqVec16#`, `matchCtrl16#`, `anyHighBit4x16#`, `firstMatchIndex16#`): `umin`/`sub` byte equality, 64-byte ASCII fast-path, and `ctz`-based first-match indexing.
+    - **Borrow-free 64-bit SWAR zero-byte detection & magic-multiply MSB gathering** (`hasZero8#`, `eqByte8#`, `packMSB8#`, `combine8#`): portable 8-byte parallel operations without cross-lane borrows.
+  - **Bit-parallel structural scanning & RFC 3629 UTF-8** (`Data.Talos.Simd.BitLogic`, `Data.Talos.Simd.Utf8`):
+    - **Kogge-Stone parallel prefix XOR** (`prefixXor#`): 6-step doubling shift-XOR for tracking inside-quote/string spans.
+    - **`simdjson` branchless odd-bit escape-run parity scanner** (`escapeStep#`): resolves arbitrary backslash runs across 64-byte block boundaries via `0xAAAA...` subtraction.
+    - **SWAR sideways-addition popcount** (`fastPopCnt64#`): inline parallel bit-sum tree avoiding C-call NEON register spills.
+    - **Unrolled `RBIT`+`CLZ` bit-index extraction** (`writeBitIndexes#`): extracts ascending `Word32` byte offsets from a 64-bit bitmask.
+    - **Zero-CAF [RFC 3629](https://datatracker.ietf.org/doc/html/rfc3629) UTF-8 DFA validator & scalar encoder** (`stepUtf8#`, `validateUtf8*`, `writeUtf8#`): paired with an 8-byte SWAR / 64-byte SIMD ASCII-skip fast-path.
+
+  ## Contents
+
+  - [Benchmarks vs Scalar & Standard-Library Baselines](#benchmarks-vs-scalar--standard-library-baselines)
+  - [QuickStart](#quickstart)
+  - [Core Primitives](#core-primitives)
+    - [Padded Buffers & Zero-Copy Slicing (`Data.Talos.Simd.Buffer` & `Data.Talos.Simd.Bytes`)](#padded-buffers--zero-copy-slicing-datatalossimdbuffer--datatalossimdbytes)
+    - [128-bit SIMD & 64-bit SWAR (`Data.Talos.Simd.Vec16` & `Data.Talos.Simd.Swar`)](#128-bit-simd--64-bit-swar-datatalossimdvec16--datatalossimdswar)
+    - [Bit-Parallel Scanning & RFC 3629 UTF-8 (`Data.Talos.Simd.BitLogic` & `Data.Talos.Simd.Utf8`)](#bit-parallel-scanning--rfc-3629-utf-8-datatalossimdbitlogic--datatalossimdutf8)
+    - [Exact IEEE-754 Parsing, Ryu Formatting & Fast Decimal (`Data.Talos.Simd.Number.*`)](#exact-ieee-754-parsing-ryu-formatting--fast-decimal-datatalossimdnumber)
+  - [SIMD Backends & GHC Primops](#simd-backends--ghc-primops)
+  - [Notes](#notes)
+
+  ---
+
+  ## Benchmarks vs Scalar & Standard-Library Baselines
+
+  ![talos-simd primitive microbenchmark throughput comparison](docs/benchmarks.png)
+
+  *Measured on Apple Silicon with GHC 10.0.1-rc1 (`-O2`, AArch64 NEON NCG). All implementations shown are pure Haskell (no FFI), and are verified for exact equality against their scalar or standard-library baseline before timing, read through an `IORef` per iteration, and forced to normal form (`rnf`).*
+
+  The benchmarks can be reproduced and the above chart regenerated by running the following commands (Note: the chart uses R with `ggplot2`):
+
+  ```bash
+  cabal bench talos-simd-bench
+  Rscript bench/plot_benchmarks.R bench/results.csv docs/benchmarks.png
+  ```
+
+  ---
+
+  ## QuickStart
+
+  All public library functions (without SIMD primitives) are exported via `Data.Talos.Simd`. Here is some idea of their usage:
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import qualified Data.ByteString.Builder as BSB
+  import Data.Talos.Simd
+
+  quickStart :: IO ()
+  quickStart = do
+    let pb = fromByteString "Ash Tree Lane: five-and-a-half-minute hallway"
+    print (bufferLength pb, pbPadded pb)
+    -- (45,64)
+
+    print (validateUtf8BS "K\xC3\xB6nigsberg (1781)")
+    -- True
+
+    print (computeDoubleEL 55 (-1) False)
+    -- Just 5.5
+
+    print (formatDoubleRyu 5.5)
+    -- "5.5"
+
+    print (BSB.toLazyByteString (encodeInt64Builder (-315)))
+    -- "-315"
+  ```
+
+  To opt in to 128-bit SIMD loops (`Word8X16#`), import `Data.Talos.Simd.Vec16` (typically in a `+simd`-gated backend), and to explicitly opt out, use `Data.Talos.Simd.Swar` for `-f-simd` backends.
+
+  ---
+
+  ## Core Primitives
+
+  ### Padded Buffers & Zero-Copy Slicing (`Data.Talos.Simd.Buffer` & `Data.Talos.Simd.Bytes`)
+
+  A `PaddedBuffer` stores immutable bytes in a 64-byte-aligned pinned `ByteArray#` padded with ASCII spaces (`0x20`) up to a multiple of 64 bytes plus 64 bytes of trailing slack. This allows SIMD scanners to load 64-byte chunks without bounds checks. It provides `Eq`, `Show`, `NFData`, UTF-8 `IsString`, `toByteString`, verbatim (`fromByteString`) and BOM-stripping (`fromByteStringStripBom`) constructors, and zero-copy streaming chunk fusion (`fromByteStringPair` / `fromByteStringPairIO`).
+
+  ```haskell
+  {-# LANGUAGE MagicHash #-}
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Data.Talos.Simd.Buffer
+  import Data.Talos.Simd.Bytes
+
+  bufferAndSliceExample :: IO ()
+  bufferAndSliceExample = do
+    let pb  = fromByteStringPair "Yoneda: " "Nat(Hom(A,-), F) ~= F(A)"
+        nat = fromByteString "Nat"
+    print (eqRawSliceAddr# (pbBytes pb) 0# 6# "Yoneda"# 6#)
+    -- True
+    print (hasPrefixSliceByteArray# (pbBytes pb) 8# 24# (pbBytes nat) 3#)
+    -- True
+    print (sliceToByteString pb 8 20)
+    -- "Nat(Hom(A,-)"
+  ```
+
+  ### 128-bit SIMD & 64-bit SWAR (`Data.Talos.Simd.Vec16` & `Data.Talos.Simd.Swar`)
+
+  `Data.Talos.Simd.Vec16` provides the basic kit for 128-bit `Word8X16#` SIMD:
+
+  - **Primitives** (single-vector lane & register operations):
+    - Byte broadcasting & constants: `splat16#`, `splat16W8#`, `bitMask16#`
+    - Branchless 16-byte comparisons: `zeroToMask16#` (`umin`+`sub`), `eqVec16#`, `eqByte16#`, and control-character matching `matchCtrl16#` (`<= 0x1F`)
+    - Pairwise lane combine & mask inspection: `pairOr#` (`UZP1`/`UZP2` + OR), `unpackMask16#`, `anyMatch16#`
+  - **Algorithms** (multi-vector reductions & searches):
+    - `simdjson`-style 64-byte pairwise movemask reduction: `reduce4to16#`, `finishPairMasks#`, `finishSingleMask#` (packs 4×16-byte match masks into `Word64#` bitmasks)
+    - 64-byte ASCII fast-path check: `anyHighBit4x16#` (checks all 64 bytes for bit 7 clear)
+    - First-match lane search: `firstMatchIndex16#` (single-branch clean-chunk exit, returns lane `0..15` or `16`)
+
+  For example, classifying a 64-byte block for commas, newlines, and non-ASCII bytes in one pass:
+
+  ```haskell
+  {-# LANGUAGE BangPatterns #-}
+  {-# LANGUAGE MagicHash #-}
+  {-# LANGUAGE UnboxedTuples #-}
+
+  import Data.Talos.Simd.Vec16
+  import GHC.Exts
+
+  -- Classify 64 bytes at once for commas, newlines, and non-ASCII bytes:
+  classifyBlock64# :: ByteArray# -> Int# -> (# Word64#, Word64#, Word64# #)
+  classifyBlock64# ba off =
+    let !vOne   = splat16# 1##        -- [0x01, 0x01, ..., 0x01] (16 lanes, for eqVec16#)
+        !vBM    = bitMask16# (# #)    -- [0x01, 0x02, ..., 0x80, 0x01, ..., 0x80] (bit weights)
+        !vComma = splat16# 0x2C##     -- [0x2C, 0x2C, ..., 0x2C] (',' in all 16 lanes)
+        !vLf    = splat16# 0x0A##     -- [0x0A, 0x0A, ..., 0x0A] ('\n' in all 16 lanes)
+        !c0 = indexWord8ArrayAsWord8X16# ba off          -- bytes [off+0  .. off+15]
+        !c1 = indexWord8ArrayAsWord8X16# ba (off +# 16#) -- bytes [off+16 .. off+31]
+        !c2 = indexWord8ArrayAsWord8X16# ba (off +# 32#) -- bytes [off+32 .. off+47]
+        !c3 = indexWord8ArrayAsWord8X16# ba (off +# 48#) -- bytes [off+48 .. off+63]
+        -- eqVec16# yields 0xFF on match / 0x00 otherwise. Masking by vBM gives each lane
+        -- its own bit (0x01..0x80), and two pairwise-OR rounds shrink 64 lanes into 16:
+        -- bytes 0..3 -> bits 0..3 in lane 0, bytes 4..7 -> bits 4..7 in lane 1, etc.
+        !qComma = reduce4to16# vBM
+                    (eqVec16# vOne vComma c0) (eqVec16# vOne vComma c1)
+                    (eqVec16# vOne vComma c2) (eqVec16# vOne vComma c3)
+        -- Same 64-byte -> 16-lane reduction for '\n':
+        !qLf    = reduce4to16# vBM
+                    (eqVec16# vOne vLf c0) (eqVec16# vOne vLf c1)
+                    (eqVec16# vOne vLf c2) (eqVec16# vOne vLf c3)
+        -- One final pairwise-OR merges each (bits 0..3, bits 4..7) lane pair into a full
+        -- byte, yielding both 64-bit masks at once (bit i = 1 iff byte off+i matched):
+        !(# commaMask, lfMask #) = finishPairMasks# qComma qLf
+        -- Bitwise OR of all 64 bytes masked with 0x80..80 (0 iff all 64 bytes <= 0x7F):
+        !hiBits = anyHighBit4x16# c0 c1 c2 c3
+    in (# commaMask, lfMask, hiBits #)
+  ```
+
+  For portable `-f-simd` backends, GHCi bytecode, etc. `Data.Talos.Simd.Swar` provides matching 64-bit SWAR primitives.
+
+
+  ### Bit-Parallel Scanning & RFC 3629 UTF-8 (`Data.Talos.Simd.BitLogic` & `Data.Talos.Simd.Utf8`)
+
+  Once you've turned a 64-byte block into a 64-bit bitmask, `Data.Talos.Simd.BitLogic` offers some typical functionality:
+
+  - `validBlockMask#` — drops trailing padding bits on the last partial 64-byte block.
+  - `escapeStep#` — finds which bytes are escaped by backslashes (even across long `\\\\` runs and 64-byte boundaries).
+  - `prefixXor#` — turns opening/closing quote bits into a solid mask covering everything inside quotes.
+  - `fastPopCnt64#` — counts set bits inline in a register (avoiding C calls that spill SIMD registers).
+  - `writeBitIndexes#` — writes the byte offsets of every set bit into a `Word32` output array.
+
+  `Data.Talos.Simd.Utf8` handles [RFC 3629](https://datatracker.ietf.org/doc/html/rfc3629) UTF-8 validation and encoding:
+
+  - **Validation**: skips pure-ASCII blocks using `anyHighBit4x16#` / `anyHighBit8x8#`, and only runs the state machine (`validateUtf8Block64#`, `validateUtf8Range#`, or `validateUtf8BS`) when a block has non-ASCII bytes.
+  - **Encoding**: writes Unicode codepoints straight into a mutable buffer with `writeUtf8#`.
+
+  For example:
+
+  ```haskell
+  {-# LANGUAGE MagicHash #-}
+  {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE UnboxedTuples #-}
+
+  import Data.Talos.Simd.BitLogic
+  import Data.Talos.Simd.Buffer (PaddedBuffer(..), fromByteString)
+  import Data.Talos.Simd.Swar
+  import Data.Talos.Simd.Utf8
+  import GHC.Exts (Int(..), and64#, indexWord64Array#, not64#)
+  import GHC.Word (Word64(..))
+
+  -- Find the true string span of a quoted string containing escaped backslashes and quotes:
+  scanQuotedString :: (Word64, Word64, Int)
+  scanQuotedString =
+    -- Bytes 0..7:      "  a  \  \  \  "  b  "
+    let pb      = fromByteString "\"a\\\\\\\"b\""
+        w       = indexWord64Array# (pbBytes pb) 0#
+        slashes = packMSB8# (eqByte8# w (splat64# 0x5C##)) -- 0 0 1 1 1 0 0 0  ('\' at 2, 3, 4)
+        quotes  = packMSB8# (eqByte8# w (splat64# 0x22##)) -- 1 0 0 0 0 1 0 1  ('"' at 0, 5, 7)
+    in case escapeStep# slashes (w64# 0) of
+         (# esc, _ #) ->                                   -- 0 0 0 1 0 1 0 0  (bytes 3 & 5 escaped)
+           let realQuotes = and64# quotes (not64# esc)     -- 1 0 0 0 0 0 0 1  (only outer quotes 0 & 7)
+               inString   = prefixXor# realQuotes          -- 1 1 1 1 1 1 1 0  (inside string: 0..6 = 127)
+               utf8Err    = validateUtf8Range# (pbBytes pb) 0# 8#
+           in (W64# esc, W64# inString, I# utf8Err)
+  -- (40,127,-1)
+  ```
+
+  ### Exact IEEE-754 Parsing, Ryu Formatting & Fast Decimal (`Data.Talos.Simd.Number.*`)
+
+  - **`Data.Talos.Simd.Number.EiselLemire`**: pure-Haskell Eisel-Lemire (`computeDoubleEL#`, `computeDoubleEL`) using GHC's native 64x64->128-bit `timesWord2#` and a `.rodata` table of normalized 128-bit powers of 5 (with `ceil` rounding for negative exponents so exact halfway ties round to even across all `[-342, +308]`).
+  - **`Data.Talos.Simd.Number.Ryu`**: zero-allocation Ryu `d2s` (`writeDoubleRyu#`, `writeDoubleRyu`, `formatDoubleRyu`) writing the exact shortest decimal representation of any finite `Double` into <= 26 bytes.
+  - **`Data.Talos.Simd.Number.Decimal`**: uses `.rodata` 2-digit and hex tables, `div100#`-accelerated `writeWord64Auto#` / `writeInt64Auto#`, fusable `BoundedPrim`s (`word64DecPrim`, `int64DecPrim`, `finiteDoubleRyuPrim`), `encodeInt64Builder` / `encodeWord64Builder`, and format-parameterizable `encodeDoubleBuilderWith` / `encodeFloatBuilderWith`:
+
+  ```haskell
+  {-# LANGUAGE MagicHash #-}
+
+  import qualified Data.ByteString.Builder as BSB
+  import qualified Data.ByteString.Lazy as LBS
+  import Data.Talos.Simd.Number.Decimal
+  import Data.Talos.Simd.Number.EiselLemire
+  import Data.Talos.Simd.Number.Ryu
+
+  numericExample :: (Maybe Double, LBS.ByteString, LBS.ByteString)
+  numericExample =
+    let parsed = computeDoubleEL 45071389933763895 (-1) False
+        nullB  = encodeStaticAddr# "null"# 4#
+        jsonNaN = BSB.toLazyByteString (encodeDoubleBuilderWith nullB nullB nullB (0.0 / 0.0))
+        ieeeRow = BSB.toLazyByteString
+          (encodeInt64Builder 1781 <> BSB.char7 ',' <> encodeDoubleBuilder 5.5)
+    in (parsed, jsonNaN, ieeeRow)
+  -- (Just 4.50713899337639e15,"null","1781,5.5")
+  ```
+
+  Both `computeDoubleEL#` and `writeDoubleRyu#` are marked `NOINLINE` so their 10 KB `.rodata` tables are only emitted once under typical usage, and never duplicated across caller object files, while passing all arguments and return values in unboxed registers with zero heap allocation.
+
+  ---
+
+  ## SIMD Backends & GHC Primops
+
+  By default, `talos-simd` is **pure Haskell** using GHC 10's native 128-bit `Word8X16#` SIMD primops.
+
+  Because GHC 10 does not yet expose a small handful of byte-vector primitives used by `simdjson`, `Data.Talos.Simd.Vec16` and `Data.Talos.Simd.BitLogic` are the single source for their pure-Haskell emulations. This means upgrading when GHC 10.x/11 (hopefully!) adds them happens only here for users of this library:
+
+  - **Vector byte table-lookup (`TBL` / `PSHUFB`)** — emulated via XOR/UMIN classification and an ASCII fast-path (`anyHighBit4x16#`) with scalar RFC 3629 UTF-8 fallback (`Data.Talos.Simd.Utf8`).
+  - **Vector byte equality / comparison (`CMEQ` / `PCMPEQB`, `CMLT`)** — emulated in `zeroToMask16#` / `eqVec16#` / `eqByte16#` via 3 instructions (`xor` + `umin` + `sub`).
+  - **Pairwise horizontal add / movemask (`ADDP` / `PMOVMSKB`)** — emulated in `pairOr#` via two `shuffleWord8X16#` (`UZP1`/`UZP2`) + `or`.
+  - **Vector saturating subtraction & lane shifts (`UQSUB` / `PSUBUSB`)** — worked around by skipping full-SIMD UTF-8 continuation checks via the 64-byte ASCII fast-path (`anyHighBit4x16#`) and falling back to the scalar RFC 3629 DFA (`validateUtf8Block64#` in `Data.Talos.Simd.Utf8`) on non-ASCII blocks.
+  - **Inline hardware `POPCNT` (AArch64) & `PCLMULQDQ` (x86_64)** — worked around in `Data.Talos.Simd.BitLogic` via inline 64-bit SWAR `fastPopCnt64#` and 6-step shift-XOR `prefixXor#`.
+
+  The 128-bit SIMD module is isolated behind a Cabal `hs-source-dirs` swap under `backends/` with zero `-XCPP`:
+
+  | Cabal flag | Implementation | When to use |
+  | :--- | :--- | :--- |
+  | *(default, `+simd`)* | Pure Haskell 128-bit `Word8X16#` primops (`backends/vec-simd/`) | **Default.** Zero FFI, zero C toolchain, fast out of the box. |
+  | `-f-simd` | SWAR-only stub (`backends/vec-swar/`, `simdAvailable = False`) | GHCi bytecode (`cabal repl --flags=-simd`), HLS on GHC 9.x, or non-SIMD targets. |
+
+  ---
+
+  ## Notes
+
+  - **GHCi**: GHC 10's bytecode interpreter does not execute `Word8X16#` primops directly. For `cabal repl`, either pass `--repl-options=-fobject-code` or build with the SWAR-only flag (downstream packages depending on `talos-simd` can pass `--constraint="talos-simd -simd"`):
+
+  ```bash
+  cabal repl --flags=-simd --builddir=dist-swar
+  ```
+description-type: markdown
+hash: 3d4ce7931cb427a4ae9a2371ae31d50356b5360f525bdaf489ba10fd423f661d
+homepage: https://github.com/boarders/talos-simd
+latest: 0.1.0.0
+license-name: 0BSD
+maintainer: Callan McGill
+synopsis: Pure Haskell 128-bit SIMD, SWAR, bit-parallel, UTF-8, and IEEE-754 primitives
+test-bench-deps:
+  base: '>=0'
+  bytestring: '>=0'
+  deepseq: '>=0'
+  directory: '>=0'
+  filepath: '>=0'
+  ghc-prim: '>=0'
+  hedgehog: '>=1.4'
+  talos-simd: '>=0'
+  tasty: '>=1.4'
+  tasty-hedgehog: '>=1.4'
+  tasty-hunit: '>=0.10'
