@@ -1,0 +1,264 @@
+all-versions:
+- 0.1.0.0
+author: Kaya Akagi
+basic-deps:
+  array: '>=0.5.5 && <0.6'
+  base: '>=4.19 && <5'
+  binary: '>=0.8 && <0.9'
+  bytestring: '>=0.11 && <0.13'
+  containers: '>=0.6 && <0.8'
+  deepseq: '>=1.4 && <1.6'
+  exchangealgebra: '>=0.8 && <0.9'
+  hashable: '>=1.4 && <1.6'
+  parallel: '>=3.2 && <3.3'
+  random: '>=1.2 && <1.3'
+  splitmix: '>=0.1 && <0.2'
+  text: '>=2.0 && <2.2'
+  unordered-containers: '>=0.2.19 && <0.3'
+  vector: '>=0.13 && <0.14'
+changelog: |
+  # Changelog for exchangealgebra-simulation
+
+  ## 0.1.0.0 - 2026-12-22
+
+  ### Added
+
+  - Import `ExchangeAlgebra.Simulation.Analysis` for `leontiefInverse` and
+    `rippleEffect`, and `ExchangeAlgebra.Simulation.Output` for `Header`,
+    `writeFuncResults`, `writeFuncResultsWithContext`, `writeTermIO`, and
+    `writeIOMatrix`. Both modules moved from `exchangealgebra`.
+    `writeFuncResults` and `writeFuncResultsWithContext` take a time formatter
+    and a list of terms in row order.
+
+  - Import `ExchangeAlgebra.Simulation.Optimize` for the `Solver` interface,
+    `ExchangeAlgebra.Simulation.Optimize.Annealing` for simulated annealing,
+    and `ExchangeAlgebra.Simulation.Optimize.GA` for the genetic algorithm.
+    All three modules retain their names and APIs from `exchangealgebra` 0.7.
+  - Import `ExchangeAlgebra.Simulation.Network` for trade networks and input
+    coefficients. Its `.Flows`, `.Csv` and `.Journal` modules provide industrial
+    flows, CSV input and journal summation. These modules retain their names
+    from `exchangealgebra` 0.7.
+  - Import `ExchangeAlgebra.Simulation.Model` to define a `ModelSig` instance
+    and run it with `runModel`. Use `ExchangeAlgebra.Simulation.Eval` to
+    advance the model one term at a time with `runTerm`.
+  - Import `ExchangeAlgebra.Simulation.Template.FixedPriceIO` to build a
+    fixed-price input-output model. Choose how to allocate supply with
+    `ExchangeAlgebra.Simulation.Template.Trade.Allocation` and track outstanding
+    contracts with `ExchangeAlgebra.Simulation.Template.Trade.Contract`.
+  - Import `ExchangeAlgebra.Simulation.Spill` to keep a run's whole history
+    under a carryover policy. Write each term's entries with `spillChunk` from
+    the sink of `streamModelWith` with `RowsAndEntries`, then read the file back
+    with `restoreSpill`. `restoreSpill` rejects a file whose terms are missing,
+    repeated, out of order, or cut short.
+  - The four modules under `ExchangeAlgebra.Simulation` whose names end in
+    `.Internal` fall outside the package's API stability guarantee.
+  - See `examples/simulation` for a contract economy with two sets of inputs.
+    One includes an outside supplier for imports and the other uses only
+    domestic producers.
+
+  ### Changed
+
+  - `openWith` rejects an opening entry whose note carries the `Carryover`
+    event, which the evaluator reserves for retained balances. The run fails
+    with `RunFailed` at its first term.
+  - `Ledger.Indexed.journal` preserves addition order within each note, base,
+    and side. With `KeepAll`, concatenating the journals of successive
+    `RowsAndEntries` chunks from a nonempty run reproduces the final accounting
+    and contract journals in that order, including opening entries.
+  - `Ledger.Indexed.queryIn` and `Ledger.Indexed.flowIn` look up a query without
+    wildcards directly instead of scanning the component. On a match they return
+    the query base, which equals the stored base under `(==)`. Fields that `(==)`
+    ignores therefore come from the query. Wildcard queries still return the
+    matching stored bases in ascending order.
+  - `Ledger.Indexed.component` returns the stored balances without copying the
+    component, and `Ledger.Indexed.carryBeforeClosing` rebuilds only the notes
+    that receive carried balances. Results stay the same.
+changelog-type: markdown
+description: |
+  # exchangealgebra-simulation
+
+  Use exchange algebra journals to represent the accounting state of a simulation.
+  A model runs over a range of terms (its time periods). In each term, the agents
+  act in a sequence of stages, and each stage is named by a value of the model's
+  event type. A model defines what its agents post in each stage. It can also give
+  each agent a state record and update shared state at the end of the term.
+
+  The evaluator runs the stages term by term and tags every entry with its event
+  and term. It keeps two journals. The accounting journal holds the bookkeeping
+  entries. The contract journal holds quantities that a model tracks outside
+  bookkeeping, such as outstanding orders.
+
+  ## Installation
+
+  In a Stack project with GHC 9.10, use Stackage `lts-24.65` and add these entries
+  to `stack.yaml` under `extra-deps`.
+
+  ```yaml
+  extra-deps:
+  - exchangealgebra-0.8.0.0
+  - exchangealgebra-simulation-0.1.0.0
+  ```
+
+  Add both packages to `package.yaml` in the component that imports them.
+
+  ```yaml
+  dependencies:
+  - exchangealgebra
+  - exchangealgebra-simulation
+  ```
+
+  ## Run a production stage
+
+  This model starts with four units of raw materials and converts two units into
+  products in each of two terms. The stage records both changes with non-negative
+  values. `Hat` marks the decrease in raw materials and `Not` marks the increase
+  in products.
+
+  The program also imports `base`, `binary`, `containers`, `deepseq`, and
+  `hashable`. Add them to the same `dependencies` list in `package.yaml`. Save the
+  program as `Main.hs` in the project root.
+
+  ```haskell
+  {-# LANGUAGE DeriveAnyClass #-}
+  {-# LANGUAGE DeriveGeneric #-}
+  {-# LANGUAGE DerivingStrategies #-}
+  {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE TypeApplications #-}
+  {-# LANGUAGE TypeFamilies #-}
+
+  import Control.DeepSeq (NFData)
+  import Data.Binary (Binary)
+  import Data.Hashable (Hashable)
+  import qualified Data.Map.Strict as Map
+  import GHC.Generics (Generic)
+
+  import ExchangeAlgebra.Accounting.Account (AccountTitles(Products, RawMaterials))
+  import ExchangeAlgebra.Algebra.Base (CountUnit(Amount))
+  import ExchangeAlgebra.Simulation.Context
+    (Side(..), Sided((:<)), atStart, balance, post, stage, (.+), (.@))
+  import ExchangeAlgebra.Simulation.Eval (Run(..), Setup(..))
+  import ExchangeAlgebra.Simulation.Model
+    (ModelSig(..), Obs(..), Report(..), When(TermEnd), observeAgents, runModel)
+  import ExchangeAlgebra.Simulation.Template.Vocabulary.Axes
+    (AccountBase, AccountKey, Good(..), Owner(..), SectorId(..))
+  import ExchangeAlgebra.Simulation.Types (mkTerm, unTerm)
+
+  data Factory
+
+  data Event = Produce
+    deriving stock (Bounded, Enum, Eq, Generic, Ord, Show)
+    deriving anyclass (Binary, Hashable, NFData)
+
+  products, materials :: AccountKey
+  products  = (Products,     Good 1, Owner 1, Amount)
+  materials = (RawMaterials, Good 1, Owner 1, Amount)
+
+  instance ModelSig Factory where
+    type EventT Factory = Event
+    type KeyT   Factory = SectorId
+    type BaseT  Factory = AccountBase
+    stageOf _ Produce = stage $ post $
+      2 .@ Not :< products .+
+      2 .@ Hat :< materials
+
+  opening :: Setup Factory
+  opening = Setup
+    { setupParams    = ()
+    , setupAgents    = Map.singleton (SectorId 1) ()
+    , setupShared    = ()
+    , setupAccounts  = atStart [4 .@ Not :< materials]
+    , setupContracts = atStart []
+    }
+
+  main :: IO ()
+  main = do
+    first <- either (fail . show) pure (mkTerm 1)
+    lastTerm <- either (fail . show) pure (mkTerm 2)
+    let run = Run (first, lastTerm) 42
+        stock = observeAgents TermEnd "products" $ \_ _ book ->
+          balance book products
+    report <- either (fail . show) pure (runModel @Factory opening run stock)
+    mapM_ (\row -> print (unTerm (obsTerm row), obsValue row)) (reportRows report)
+  ```
+
+  From the project root, build the dependencies and run the program.
+
+  ```bash
+  stack build
+  stack runghc Main.hs
+  ```
+
+  `stageOf` gives the entries that each agent posts for an event. `Run` takes the
+  first and last terms and the random seed, which this model does not use.
+  `observeAgents` reads one value per agent. Its function receives the agent's
+  key, the agent's parameters, and the accounting balances, here named `book`.
+  Each output line contains the term and the factory's product balance at the end
+  of that term.
+
+  ```text
+  (1,2.0)
+  (2,4.0)
+  ```
+
+  ## Module guide
+
+  Every module in the table has the prefix `ExchangeAlgebra.Simulation.`.
+
+  | Module suffix | Use it to |
+  | --- | --- |
+  | `Model`, `Eval` | Define and run a model, collect observations, or advance a model one term at a time. |
+  | `Context`, `Types` | Write stage actions, post entries, read balances, and construct terms. |
+  | `Ledger`, `Ledger.Indexed` | Inspect journal entries, choose how many past terms to keep in memory, and query balances by base. |
+  | `Spill` | Write completed terms to disk and restore the accounting and contract journals. |
+  | `Random` | Set up named random streams for model inputs or shared updates. |
+  | `Template.Vocabulary.Axes` | Use ready-made types for goods, owners, sectors, and accounting bases. |
+  | `Template.FixedPriceIO`, `Template.InputOutput.Technology`, `Template.Trade.Contract` | Assemble fixed-price input-output models and reuse production and trade rules. |
+  | `Network`, `Network.Flows`, `Network.Csv`, `Network.Journal` | Construct trade networks and input coefficients, generate industrial flows, load network data from CSV, and sum journals over network edges. |
+  | `Analysis` | Compute Leontief inverses and ripple effects. |
+  | `Output` | Export time series, term slices, and input-output matrices as CSV. |
+  | `Optimize`, `Optimize.Annealing`, `Optimize.GA` | Use the solver interface, simulated annealing, or a real-coded genetic algorithm. |
+
+  The four exposed modules whose names end in `.Internal` are outside the
+  package's API stability guarantees.
+
+  ## Accounting guarantees
+
+  The evaluator rejects entry values that are negative, infinite, NaN, or too large to
+  add reliably. It does not check that debits equal credits. If your model requires
+  balanced journals, test that debits equal credits at the points where they must,
+  such as the end of each term.
+
+  ## Migration from exchangealgebra 0.7
+
+  See [Migrating to 0.8](https://github.com/yakagika/ExchangeAlgebra#migrating-to-08)
+  for the changes to package dependencies and imports.
+
+  ## License
+
+  MIT.
+description-type: markdown
+hash: 4992708a2c9f9081bc5a144127b0602d600867d923973cbbc0153ea80b56dff0
+homepage: https://github.com/yakagika/ExchangeAlgebra#readme
+latest: 0.1.0.0
+license-name: MIT
+maintainer: yakagika@icloud.com
+synopsis: Simulation toolkit for exchange algebra models
+test-bench-deps:
+  QuickCheck: '>=2.14 && <3'
+  array: '>=0.5.5 && <0.6'
+  base: '>=4.19 && <5'
+  binary: '>=0.8 && <0.9'
+  bytestring: '>=0.11 && <0.13'
+  containers: '>=0.6 && <0.8'
+  deepseq: '>=1.4 && <1.6'
+  directory: '>=1.3 && <1.4'
+  doctest: '>=0'
+  exchangealgebra: '>=0.8 && <0.9'
+  exchangealgebra-simulation: '>=0'
+  hashable: '>=1.4 && <1.6'
+  hspec: '>=2.11 && <2.12'
+  parallel: '>=3.2 && <3.3'
+  random: '>=1.2 && <1.3'
+  text: '>=2.0 && <2.2'
+  unordered-containers: '>=0.2.19 && <0.3'
+  vector: '>=0.13 && <0.14'
