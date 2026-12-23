@@ -1,0 +1,419 @@
+all-versions:
+- 0.1.0.0
+author: Callan McGill
+basic-deps:
+  base: '>=4.23 && <5'
+  bytestring: '>=0.12 && <0.13'
+  containers: '>=0.7 && <0.9'
+  directory: '>=1.3 && <1.4'
+  exceptions: '>=0.10 && <0.11'
+  filepath: '>=1.4 && <1.6'
+  ghc-prim: '>=0.14 && <0.15'
+  hashable: '>=1.4 && <1.6'
+  scientific: '>=0.3 && <0.4'
+  talos-csv: '>=0'
+  talos-simd: '>=0.1 && <0.2'
+  template-haskell: '>=2.25 && <2.26'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.17'
+  transformers: '>=0.6 && <0.7'
+  unordered-containers: '>=0.2 && <0.3'
+  vector: '>=0.13 && <0.14'
+changelog: |
+  # Revision history for talos-csv
+
+  ## 0.1.0.0 -- 2026-12-22
+
+  * Initial release of `talos-csv`: an RFC 4180 CSV/DSV parser, O(1)
+    column-projection engine, composable streaming fold library, and encoder
+    built on `talos-simd` (GHC 10 native 128-bit `Word8X16#` SIMD primops, with
+    a portable 64-bit SWAR fallback `-f-simd` and an optional decode-only C
+    backend `-f+c-simd`).
+  * Two-stage SIMD structural scanner building flat delimiter offsets and an O(1)
+    per-row index with RFC 3629 UTF-8 validation, strict RFC 4180 quote
+    validation, configurable delimiters/quoting/comments/BOM/null policies, and
+    optional `csvCopyText` for long-lived `Text` retention.
+  * Type-level and dynamic O(1) column projection (`Col`, `ColOpt`, `ColAt`,
+    `ColAtOpt`, `SkipCols`, `Cols` + `getCol`, and Applicative `RowQuery`) plus
+    raw-byte `RowFilter` predicate pushdown.
+  * Composable single-pass streaming folds (`Fold`, `groupByF`, `hashGroupByF`,
+    `varianceF`, `stdDevF`, `topKF`, `toUnboxedVectorF`, error-partitioning
+    `foldCsvNamedPartitionF`) and effectful CPS transformers (`DecoderT` /
+    `DecoderM`, `RowQueryT`, `FoldM`).
+  * Bounded-memory chunked streaming (`Data.Talos.Csv.Stream`: `CsvCarry`,
+    `feedCsvChunk`, `finishCsv`) safe across arbitrary chunk sizes down to 1
+    byte, split CRLF, split UTF-8, UTF-8 BOM, and multi-line quoted cells.
+  * `GHC.Generics` (`Generically`) and Template Haskell (`deriveRecord`,
+    `deriveNamedRecord`) derivers, SIMD-accelerated RFC 4180 encoding, and
+    source-span error diagnostics (`Data.Talos.Csv.Diagnostic`).
+changelog-type: markdown
+description: |
+  # talos-csv
+
+  [![CI](https://github.com/Boarders/talos-csv/actions/workflows/ci.yml/badge.svg)](https://github.com/Boarders/talos-csv/actions/workflows/ci.yml)
+  [![Hackage](https://img.shields.io/hackage/v/talos-csv.svg)](https://hackage.haskell.org/package/talos-csv)
+  [![License: 0BSD](https://img.shields.io/badge/license-0BSD-blue.svg)](LICENSE)
+
+  An RFC 4180 CSV/DSV parser, column-projection engine, streaming fold library, and encoder built on [`talos-simd`](https://hackage.haskell.org/package/talos-simd) (GHC 10 native 128-bit SIMD primops, with a portable SWAR fallback). In more detail:
+
+  - **O(1) column projection**: resolves header names once per input and has support for jumping straight to requested columns without decoding those that are skipped.
+  - **Filter pushdown & composable streaming folds**: filters rows before decoding and runs single-pass aggregations, `GROUP BY`, error partitioning, and unboxed vector collection (see: `Data.Talos.Csv.Fold`) in bounded memory.
+  - **Deriving & effectful decoding**: supports `GHC.Generics` (`Generically`), Template Haskell, and CPS monad transformers (`DecoderT`, `RowQueryT`, `FoldM`) for streaming in monadic settings.
+  - **Real-world CSV/DSV & diagnostics**: configurable delimiters (CSV, TSV, PSV, semicolon), UTF-8 BOM handling, NA/null policies, ragged rows, comments, bounded-memory chunk streaming, and source-span error formatting.
+  - **SIMD-accelerated encoding**: fast RFC 4180 CSV/DSV serialization via `ToRecord` / `ToNamedRecord` backed by `talos-simd`.
+
+  ## Contents
+
+  - [Benchmarks vs `cassava`](#benchmarks-vs-cassava)
+  - [QuickStart](#quickstart)
+  - [Column Selection & O(1) Skipping](#column-selection--o1-skipping)
+  - [Queries, Streaming Folds & `GROUP BY`](#queries-streaming-folds--group-by)
+  - [Effectful Decoding (`DecoderT` / `DecoderM`, `RowQueryT` & `FoldM`)](#effectful-decoding-decodert--decoderm-rowqueryt--foldm)
+  - [Real-World CSV Options & DSV Formats](#real-world-csv-options--dsv-formats)
+  - [Error Diagnostics & Dirty Data](#error-diagnostics--dirty-data)
+  - [Bounded-Memory Streaming & Library Interop](#bounded-memory-streaming--library-interop)
+  - [SIMD Backends](#simd-backends)
+  - [Requirements, Memory & GHCi Notes](#requirements-memory--ghci-notes)
+
+  ---
+
+  ## Benchmarks vs `cassava`
+
+  ![talos-csv vs cassava throughput comparison](docs/benchmarks.png)
+
+  *Measured on Apple Silicon (M5 Max) with GHC 10.0.1-rc1 (`-O2`, AArch64 NEON NCG). The chart compares `cassava` against the default GHC SIMD backend (`+simd`), verified for exact value equality against `cassava` and forced to normal form (`rnf`).*
+
+  | Workload | `cassava` | `talos-csv` (`+simd`, default) | Speedup | Optional `-f+c-simd` |
+  | :--- | ---: | ---: | ---: | ---: |
+  | **Wide 30-col Projection + Fold** (80k rows, 3/30 cols) | 110 MB/s | **3,071 MB/s** *(Generically: 2,903 MB/s)* | **27.8×** | 5,171 MB/s *(46.9×)* |
+  | **Selective Filter Pushdown** (80k rows, 10-col, 2.5% match) | 68.5 MB/s | **2,969 MB/s** *(vs post-filter 1,431 MB/s)* | **43.4×** | 4,196 MB/s *(61.3×)* |
+  | **Dense 8-col Numeric** (100k rows, 17-digit doubles, fold) | 30.2 MB/s | **509 MB/s** *(Vector: 376 MB/s)* | **16.8×** | 520 MB/s *(17.2×)* |
+  | **Quoted & UTF-8 Text** (50k rows, full row, fold) | 120 MB/s | **726 MB/s** *(Vector: 460 MB/s)* | **6.1×** | 918 MB/s *(7.7×)* |
+  | **Stage 1 Structural Scan** (raw TSV, `NoQuoting`) | — | **14,122 MB/s (14.1 GB/s)** | — | 29,160 MB/s *(29.2 GB/s)* |
+  | **Stage 1 Structural Scan** (quoted RFC 4180 ASCII CSV) | — | **4,615 MB/s (4.6 GB/s)** | — | 11,868 MB/s *(11.9 GB/s)* |
+  | **Stage 1 Structural Scan** (quoted + UTF-8 CSV) | — | **2,664 MB/s (2.7 GB/s)** | — | 11,473 MB/s *(11.5 GB/s)* |
+  | **Encode: Quoted & UTF-8 Text** (50k named rows) | 114 MB/s | **593 MB/s** | **5.2×** | *(always GHC SIMD)* |
+  | **Encode: Dense 8-col Numeric** (100k rows) | 21.3 MB/s | **209 MB/s** | **9.8×** | *(always GHC SIMD)* |
+
+  Reproduce the benchmarks and chart:
+
+  ```bash
+  cabal bench talos-csv-bench --benchmark-options="--csv bench/results.csv"
+  Rscript bench/plot_benchmarks.R bench/results.csv docs/benchmarks.png
+  ```
+
+  ---
+
+  ## QuickStart
+
+  Derive `FromNamedRecord` and `ToNamedRecord` via `GHC.Generics` (`Generically`), using `Col` / `ColOpt` to rename or project only the columns you need:
+
+  ```haskell
+  {-# LANGUAGE DataKinds #-}
+  {-# LANGUAGE DeriveGeneric #-}
+  {-# LANGUAGE DerivingStrategies #-}
+  {-# LANGUAGE DerivingVia #-}
+  {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE TypeApplications #-}
+
+  import Data.Int (Int64)
+  import Data.Talos.Csv.Prelude
+  import Data.Text (Text)
+
+  data Trade = Trade
+    { ticker :: !(Col "symbol" Text)      -- resolves header "symbol" once
+    , price  :: !Double                   -- resolves header "price" once
+    , qty    :: !Int64                    -- resolves header "qty" once
+    , note   :: !(ColOpt "comment" Text)  -- Nothing if column absent or cell empty
+    } deriving stock (Show, Eq, Generic)
+      deriving (FromNamedRecord, ToNamedRecord) via (Generically Trade)
+  ```
+
+  Decode into a `Vector`, fold in a single pass, or encode back to RFC 4180 CSV:
+
+  ```haskell
+  let csv = "id,symbol,exchange,price,qty,extra\n\
+            \1,AAPL,NASDAQ,189.5,100,ignored\n\
+            \2,NVDA,NYSE,132.25,250,ignored\n"
+
+  -- Header names are resolved once; "id", "exchange", and "extra" are skipped in O(1):
+  decodeNamed @Trade csv
+  -- Right [Trade (Col "AAPL") 189.5 100 (ColOpt Nothing), Trade (Col "NVDA") 132.25 250 (ColOpt Nothing)]
+
+  -- Encode back to RFC 4180 CSV:
+  encodeNamed [Trade (Col "AAPL") 189.5 100 (ColOpt (Just "fill, partial"))]
+  -- "symbol,price,qty,comment\r\nAAPL,189.5,100,\"fill, partial\"\r\n"
+  ```
+
+  For higher throughput on hot record types, replace `Generically` with Template Haskell:
+
+  ```haskell
+  $(deriveNamedRecord defaultCsvOptions { csvFieldModifier = camelToSnake . drop 2 } ''MyRecord)
+  ```
+
+  ---
+
+  ## Column Selection & O(1) Skipping
+
+  Unlike row-map CSV decoders that construct a per-row `HashMap` of every column, `talos-csv` resolves column indices **once** and jumps directly to each requested cell in O(1):
+
+  1. **Named records with `Col` / `ColOpt`** (skips all unlisted columns in O(1)):
+     ```haskell
+     decodeNamed @(Col "symbol" Text, Col "price" Double, ColOpt "memo" Text) csv
+     ```
+
+  2. **Positional O(1) column jumping with `ColAt` / `ColAtOpt` / `SkipCols`** (useful for headerless wide logs):
+     ```haskell
+     data WideLog = WideLog
+       { ts      :: !(ColAt 0 Int64)         -- jumps directly to column 0
+       , status  :: !(ColAt 4 Int)           -- jumps directly to column 4
+       , latency :: !(ColAt 47 Double)       -- jumps directly to column 47 (skips 1..46)
+       } deriving stock (Show, Eq, Generic)
+         deriving FromRecord via (Generically WideLog)
+     ```
+
+  3. **Anonymous `Frames`-style heterogeneous rows (`Cols` + `getCol`)** — type-safe field access without declaring a record type:
+     ```haskell
+     type TradeCols = Cols '[ '("symbol", Text), '("price", Double), '("qty", Int64) ]
+
+     foldCsvNamedF @TradeCols csv $
+       sumByF (\r -> getCol @"price" r * fromIntegral (getCol @"qty" r))
+     ```
+
+  4. **Dynamic schemas with `RowQuery`** — value-level header aliases (`colAlt`), fallback defaults (`colDefault`), or custom `FieldDecoder`s when column names are decided at runtime:
+     ```haskell
+     let tradeQ = (,,,)
+           <$> colAlt @Text ["ticker", "symbol"]
+           <*> col @Double "price"
+           <*> colDefault @Int64 "qty" 1
+           <*> colOpt @Text "comment"
+
+     decodeQuery tradeQ csv
+     ```
+
+  ---
+
+  ## Queries, Streaming Folds & `GROUP BY`
+
+  For writing columnar queries—filtering, multi-stat aggregations, `GROUP BY`, joins, stateful scans, or multi-core parallel execution over CSV and NDJSON—use [`talos-query`](https://github.com/boarders/talos-query), which builds directly on `talos-csv`:
+
+  ```haskell
+  {-# LANGUAGE DataKinds, OverloadedLabels, OverloadedStrings, TypeApplications, TypeOperators #-}
+
+  import Talos.Query.Prelude
+
+  type TradeSchema =
+    '[ "symbol"   ::: Text
+     , "exchange" ::: Text
+     , "price"    ::: Double
+     , "qty"      ::: Int64
+     ]
+
+  -- Filter, compute count/mean/stdDev/top-3 prices, and sum qty per symbol in one vectorized pass:
+  nasdaqReport :: Query TradeSchema (Int, Maybe Double, Maybe Double, [Double], Map Text Int64)
+  nasdaqReport =
+    from @TradeSchema
+      ≫ keep (#exchange .== "NASDAQ" ∧ #qty .>= 100)
+      ≫ ((,,,,) <$> count
+                <*> mean #price
+                <*> stdDev #price
+                <*> topK 3 #price
+                <*> by #symbol (sumInt64Of #qty))
+
+  -- Run single-core, multi-core parallel, or bounded-memory streaming over a file:
+  -- run (csvBytes csv)          nasdaqReport
+  -- run (csvPar   csv)          nasdaqReport
+  -- run (csvFile  "trades.csv") nasdaqReport
+
+  -- Or extract numeric columns directly into unboxed vectors (Structure of Arrays):
+  type PriceSchema = '[ "open" ::: Double, "close" ::: Double ]
+
+  -- run (csvFile "prices.csv") (from @PriceSchema ≫ (vectorDouble #open &&& vectorDouble #close))
+  ```
+
+  If you prefer to stay within `talos-csv` without an extra dependency, `Data.Talos.Csv.Fold` and `RowFilter` provide a direct `Applicative` interface for the same single-pass queries, pushing filters down to raw bytes before decoding projected columns:
+
+  ```haskell
+  -- Equivalent single-pass query using talos-csv's built-in RowFilter & Fold:
+  let nasdaqLarge = colEq "exchange" "NASDAQ" &&. colWhere @Int64 "qty" (>= 100)
+
+  foldCsvNamedFilteredF @Trade nasdaqLarge csv $
+    (,,,,) <$> lengthF
+           <*> meanByF price
+           <*> stdDevByF price
+           <*> premapF price (topKF 3 id)
+           <*> groupByF (unCol . ticker) (sumByF qty)
+
+  -- Equivalent bounded-memory streaming file fold into unboxed VU.Vectors:
+  foldCsvQueryFileF ((,) <$> col @Double "open" <*> col @Double "close") "prices.csv" $
+    (,) <$> premapF fst toUnboxedVectorF <*> premapF snd toUnboxedVectorF
+  ```
+
+  ---
+
+  ## Effectful Decoding (`DecoderT` / `DecoderM`, `RowQueryT` & `FoldM`)
+
+  When decoding needs context or effects (e.g. resolving foreign keys in a `ReaderT Catalog (Either Text)` or streaming batches into a database in `IO`) `Data.Talos.Csv.Trans` provides 2-continuation CPS transformers (`DecoderT` / `DecoderM`, `FieldDecoderT`, `RowQueryT`, and `FoldM`):
+
+  ```haskell
+  import Control.Monad.Trans.Class (lift)
+  import Control.Monad.Trans.Reader (ReaderT, ask, runReaderT)
+  import qualified Data.Map.Strict as M
+  import qualified Data.Text as T
+
+  type Catalog = M.Map Int64 Text
+
+  orderQuery :: RowQueryT (ReaderT Catalog (Either Text)) (Int64, Text, Int64)
+  orderQuery =
+    (,,) <$> colT "order_id"
+         <*> colWithT "product_id" (do
+               pid <- liftFieldDecoder decodeField
+               cat <- lift ask
+               case M.lookup pid cat of
+                 Just name -> pure name
+                 Nothing   -> lift (lift (Left ("Unknown product: " <> T.pack (show pid)))))
+         <*> colT "qty"
+
+  -- Run the effectful query with a ReaderT catalog:
+  let catalog = M.fromList [(42, "Keyboard"), (99, "USB-C Hub")]
+      ordCsv  = "order_id,product_id,qty\n1,42,2\n2,99,5\n"
+  runReaderT (foldCsvQueryM defaultCsvOptions orderQuery ordCsv (generalizeFold toListF)) catalog
+  -- Right (Right [(1, "Keyboard", 2), (2, "USB-C Hub", 5)])
+  ```
+
+  ---
+
+  ## Real-World CSV Options & DSV Formats
+
+  `CsvOptions` configures common tabular format variations:
+
+  - **Format presets**: `defaultCsvOptions`, `strictRfc4180Options`, `tsvOptions`, `rawTsvOptions` (`csvQuote = Nothing` for unquoted TSV scanning), `psvOptions`, `semicolonOptions`.
+  - **UTF-8 BOM**: `csvStripUtf8Bom = True` (default) strips a leading `\xEF\xBB\xBF` both in-memory and across 1-byte streaming chunks.
+  - **Missing / NA tokens**: `csvNullValues = naNullValues` (`["", "NA", "N/A", "NULL", "null", "NaN"]`) + `csvNullOnlyUnquoted = True` to distinguish unquoted empty `,,` (`Nothing`) from quoted empty `,"",` (`Just ""`).
+  - **Headers**: `ExactHeader`, `CaseInsensitiveHeader`, `TrimmedHeader`, `NormalizedHeader`; duplicate policies `FirstDuplicate`, `LastDuplicate`, `RejectDuplicateHeaders`.
+  - **Blank lines, comments, ragged rows & row limits**: `csvSkipBlankLines`, `csvCommentChar = Just 0x23` (`#`), `csvTrimWhitespace`, `csvRaggedRows` (`AllowExtraColumns` rejects missing required cols with `ColumnOutOfBounds`; `StrictColumnCount` requires exact width; `AllowMissingColumns` treats missing trailing columns as empty cells), and `csvMaxRowBytes` to cap streaming carry size against unclosed quotes.
+
+  ---
+
+  ## Error Diagnostics & Dirty Data
+
+  When a parse fails, pass the input and `CsvError` to `formatCsvError` / `formatCsvErrorWith` (or `locateCsvError` for use with external libraries like `diagnose`):
+
+  ```haskell
+  import qualified Data.Text.IO as TIO
+
+  case decodeNamed @(Col "id" Int64, Col "ticker" Text, Col "price" Double) badCsv of
+    Left err -> TIO.putStrLn (formatCsvErrorWith ansiFormatOptions "trades.csv" badCsv err)
+    Right vs -> print vs
+  ```
+
+  ```text
+  [error CSV012]: Invalid Double field at row 3, col 2 ("price")
+     ╭──▶ trades.csv:3:8 (byte 31)
+     │
+   3 │ 2,NVDA,not_a_number
+     │        ^^^^^^^^^^^^ expected a valid Double value here
+     │
+     ╰── hint: If missing values appear (e.g. empty or "NA"), decode as Maybe Double and configure csvNullValues.
+  ```
+
+  Wide rows are automatically windowed around the failing cell.
+
+  For dirty datasets where malformed rows should be collected rather than aborting the stream, `foldCsvNamedPartitionF` and `foldCsvNamedFilePartitionF` route bad rows into an error `Fold` and valid rows into a data `Fold` in one pass:
+
+  ```haskell
+  -- Collect first 10 errors + bad-row count while summing all valid rows:
+  foldCsvNamedPartitionF @Trade defaultCsvOptions dirtyCsv
+    ((,) <$> lengthF <*> takeF 10)
+    ((,) <$> lengthF <*> sumByF qty)
+  ```
+
+  ---
+
+  ## Bounded-Memory Streaming & Library Interop
+
+  `talos-csv` has no streaming-library dependencies. `Data.Talos.Csv.Stream` provides an incremental chunk state machine (`CsvCarry`) that handles arbitrary chunk boundaries and can plug directly into `conduit`, `pipes`, or `streaming`:
+
+  ```haskell
+  -- conduit sketch (requires -XLambdaCase and Data.Conduit):
+  csvConduit :: Parser -> CsvOptions -> Decoder a -> ConduitT ByteString a IO (Either CsvError ())
+  csvConduit parser opts dec = go emptyCsvCarry
+    where
+      go carry = await >>= \case
+        Nothing -> liftIO (finishCsv parser opts carry dec) >>= \case
+          Left err   -> pure (Left err)
+          Right rows -> mapM_ yield rows >> pure (Right ())
+        Just chunk -> liftIO (feedCsvChunk parser opts carry chunk dec) >>= \case
+          Left err          -> pure (Left err)
+          Right (c', rows)  -> mapM_ yield rows >> go c'
+  ```
+
+  ---
+
+  ## SIMD Backends
+
+  By default, `talos-csv` uses GHC 10's native 128-bit SIMD primops via [`talos-simd`](https://hackage.haskell.org/package/talos-simd) with no C dependency (see `talos-simd` for details on the shared GHC SIMD primitives and numeric parsers/encoders).
+
+  The Stage 1 structural scanner and encoder kernels are selected via Cabal flags without `-XCPP` or public API changes:
+
+  | Cabal flag | Implementation | When to use |
+  | :--- | :--- | :--- |
+  | *(default, `+simd`)* | Default GHC SIMD backend: 128-bit `Word8X16#` primops (`backends/scan-simd/`, `backends/encode-simd/`) | Default on GHC >= 10.0 (`4.6–14.1 GB/s` Stage 1 scan). |
+  | `-f-simd` | Portable 64-bit SWAR backend (`backends/scan-swar/`, `backends/encode-swar/`) | GHCi bytecode (`cabal repl --flags=-simd`), HLS on GHC 9.x, or non-SIMD targets. |
+  | `-f+c-simd` | Optional decode-only C backend (`backends/scan-c/`, `cbits/talos_csv_simd.c`) | Higher Stage 1 scan & UTF-8 throughput (`11.5–29.2 GB/s`) via ARM64 NEON (`CMEQ`/`ADDP`/`TBL`/`UQSUB`) or runtime-dispatched x86_64 AVX2/SSSE3 (`PCMPEQB`/`PMOVMSKB`/`PSHUFB`/`PCLMULQDQ`). |
+
+  > **Note:** `-f+c-simd` applies **only to decoding** (Stage 1 structural scanning and UTF-8 validation). Encoding always uses the GHC SIMD (`+simd`) or SWAR (`-f-simd`) backend.
+
+  ```bash
+  # Opt into the decode-only C backend (off by default):
+  cabal build --flags="+c-simd"
+
+  # Reproduce the default GHC SIMD vs optional C backend comparison chart:
+  cabal bench talos-csv-bench --benchmark-options='--compare-csv "Pure Haskell (+simd, default)" bench/compare_haskell.csv'
+  cabal bench talos-csv-bench --builddir=dist-c-simd --flags="+c-simd" --benchmark-options='--compare-csv "Opt-in C SIMD (-f+c-simd)" bench/compare_c_simd.csv'
+  Rscript bench/plot_c_simd_benchmarks.R bench/compare_haskell.csv bench/compare_c_simd.csv docs/benchmarks-c-simd.png
+  ```
+
+  ![GHC SIMD (+simd) vs Optional C SIMD (-f+c-simd)](docs/benchmarks-c-simd.png)
+
+  **Note:** once GHC exposes native byte-equality (`CMEQ`/`PCMPEQB`), horizontal pairwise add / movemask (`ADDP`/`PMOVMSKB`), table lookup (`TBL`/`PSHUFB`), saturating subtraction (`UQSUB`), and inline `POPCNT`, `cbits/talos_csv_simd.c` and the `c-simd` flag will be deprecated, and then removed.
+
+  ---
+
+  ## Requirements, Memory & GHCi Notes
+
+  - **GHC >= 10.0** for native 128-bit `Word8X16#` SIMD (`+simd`, default; no `-XCPP`), or **GHC >= 9.6** with `-f-simd --constraint="talos-simd -simd"` (portable 64-bit SWAR fallback).
+  - **Single-buffer size limit**: in-memory one-shot decoders (`decode`, `decodeNamed`, etc.) store 32-bit offsets (`Word32`), supporting single buffers up to ~4 GiB (`RowTooLarge` beyond that). Use the bounded-memory streaming APIs (`foldCsvNamedFileF`, `Data.Talos.Csv.Stream`) for arbitrarily large files.
+  - **Zero-copy `Text` slicing**: unescaped CSV cells slice directly from a `PaddedBuffer` in O(1) without copying. If you retain decoded `Text` values long-term—especially across streaming file batches in `foldCsvNamedFileF` / `Data.Talos.Csv.Stream`, where retaining one slice per 1 MiB batch pins the batch buffer—set `csvCopyText = True` in `CsvOptions` (or call `Data.Text.copy`) so GC can immediately release old `PaddedBuffer`s.
+  - **GHCi**: GHC 10's bytecode interpreter does not execute SIMD primops directly. For `cabal repl`, either pass `--repl-options=-fobject-code` or build with the 64-bit SWAR fallback flag:
+
+  ```bash
+  cabal repl --flags=-simd
+  ```
+description-type: markdown
+hash: 8b84378ca346ffbba064e526454031b6a75ef9c2bc17ab11dce1316645cb497b
+homepage: https://github.com/boarders/talos-csv
+latest: 0.1.0.0
+license-name: 0BSD
+maintainer: Callan McGill
+synopsis: SIMD-accelerated RFC 4180 CSV/DSV parser, streaming folds, and encoder
+test-bench-deps:
+  base: '>=0'
+  bytestring: '>=0.12 && <0.13'
+  cassava: '>=0.5 && <0.6'
+  containers: '>=0.7 && <0.9'
+  deepseq: '>=1.4 && <1.6'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.4 && <1.6'
+  hedgehog: '>=1.4 && <1.8'
+  process: '>=1.6 && <1.7'
+  scientific: '>=0.3 && <0.4'
+  talos-csv: '>=0'
+  tasty: '>=1.4 && <1.6'
+  tasty-hedgehog: '>=1.4 && <1.5'
+  tasty-hunit: '>=0.10 && <0.11'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.17'
+  transformers: '>=0.6 && <0.7'
+  unordered-containers: '>=0.2 && <0.3'
+  vector: '>=0.13 && <0.14'
