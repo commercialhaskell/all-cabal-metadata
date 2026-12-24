@@ -1,104 +1,499 @@
 all-versions:
 - 0.1.0.0
 - 0.1.0.1
+- 0.3.0.0
 author: Seth Speaks
 basic-deps:
-  base: '>=4.19 && <4.22'
+  base: '>=4.19 && <4.23'
   hask-redis-mux: '>=0'
 changelog: |
-  # Revision history for redis-client
+  # Revision history for hask-redis-mux
 
-  ## 0.6.0.0 -- 2026-02-13
+  ## 0.3.0.0 -- 2026-12-24
 
-  *   **Multiplexing Now Default**
-      *   Cluster mode (`ClusterConfig`) now uses multiplexing by default (`clusterUseMultiplexing = True`).
-        Set `clusterUseMultiplexing = False` to opt out.
-  *   **New: Standalone Multiplexed Client**
-      *   Added `StandaloneClient` module for pipelined throughput on a single (non-cluster) Redis server.
-      *   Provides `createStandaloneClient`, `createStandaloneClientFromConfig`, `closeStandaloneClient`,
-        and `runStandaloneClient` lifecycle functions.
-      *   `StandaloneConfig` allows tuning multiplexer count and toggling multiplexing on/off.
-      *   Implements `RedisCommands` typeclass — all existing commands work transparently.
-      *   Re-exported from the top-level `Redis` module.
-  *   **Testing**
-      *   Added `MultiplexerSpec` — 14 unit tests for multiplexer internals (slot pool, response slot, lifecycle).
-      *   Added `MultiplexPoolSpec` — 8 unit tests for per-node multiplexer management and round-robin routing.
-      *   Added standalone E2E tests for all command families (string, hash, list, set, sorted set).
-      *   Added concurrency stress tests (50+ threads, submit-after-destroy, multi-multiplexer distribution).
+  *   **Breaking: credentials are configured per connection (ADR-0011)**
+      *   Renamed the credentials types, because standalone clients use them
+          too:
+          *   `ClusterAuthentication` → `Authentication`
+          *   `ClusterPassword` → `Password`
+          *   `ClusterACL` → `ACL`
+          *   `ClusterAuthenticationException` → `AuthenticationFailed` (the
+              exception type; its constructor `ClusterAuthenticationFailed` →
+              `AuthenticationFailed`)
+          *   `ClusterRuntimeAuthenticationUnsupported` →
+              `RuntimeAuthenticationUnsupported`
 
-  ## 0.5.0.0 -- 2026-02-05
+          `Show` still redacts the credentials. The new names are exported from
+          `Database.Redis`, `Database.Redis.Connector`,
+          `Database.Redis.Cluster.Client` and `Database.Redis.Standalone`.
+      *   Removed the separate authenticated constructors. Set the credentials
+          in config and use the plain constructor:
+          *   `createClusterClientWithAuthentication config credentials` →
+              `createClusterClient config { clusterAuthentication = Just credentials }`
+          *   `withClusterClientAuthentication config credentials` →
+              `withClusterClient config { clusterAuthentication = Just credentials }`
+          *   `createPoolWithAuthentication config credentials` →
+              `createPool config { poolAuthentication = Just credentials }`
+      *   New config fields, each `Nothing` for no authentication:
+          *   `standaloneAuthentication :: Maybe Authentication` in
+              `StandaloneConfig` (`Nothing` in `defaultStandaloneConfig`). The
+              standalone client authenticates its connection before the first
+              command, and authenticates again every connection an opt-in
+              reconnect opens. A rejected credential on reconnect is returned
+              as `RedisTransportError` holding `AuthenticationFailed`, as at
+              construction.
+          *   `clusterAuthentication :: Maybe Authentication` in
+              `ClusterConfig`. Every pooled, multiplexed and dedicated cluster
+              connection uses it; it replaces `poolAuthentication` in
+              `clusterPoolConfig`.
+          *   `poolAuthentication :: Maybe Authentication` in `PoolConfig`, read
+              by `createPool`.
+      *   Behaviour change: runtime `auth` on a standalone client
+          (`StandaloneCommandClient`) is now rejected with
+          `RedisLifecycleError (RedisUnsupportedOperation cause)`, where `cause`
+          is `RuntimeAuthenticationUnsupported`, as on a cluster client. A
+          runtime `AUTH` on the shared connection switched the user for every
+          concurrent caller and was lost on reconnect. Set
+          `standaloneAuthentication` instead. `auth` on a sequential
+          `RedisCommandClient` is unchanged.
 
-  *   **Major Feature: Redis Cluster Support**
-      *   Implemented full cluster support including topology management, connection pooling, and slot routing.
-      *   Added smart routing with automatic `MOVED` and `ASK` redirection handling.
-      *   Updated `fill`, `cli`, and `tunnel` modes to work seamlessly with Redis Cluster.
-      *   Added "Pinned Proxy" mode to support specific cluster proxy configurations.
-      *   Fixed hostname rewriting for cluster nodes in tunnel mode.
-  *   **Infrastructure & Testing**
-      *   Added comprehensive End-to-End (E2E) tests for Cluster scenarios (Basic, Fill, Tunnel, CLI).
-      *   Updated build system to prefer `nix-build` and `make test`.
-      *   Added GitHub Actions workflows for automated testing and bootstrapping.
-  *   **Fill Operation Enhancements**
-      *   Added configurable `--key-size` and `--value-size` support for realistic workload simulation.
-      *   Added `--pipeline` configuration for explicit batch size control.
-      *   Removed `REDIS_CLIENT_FILL_CHUNK_KB` environment variable in favor of explicit flags.
-      *   Fixed fill calculation logic to ensure exact data generation matching requested sizes.
-  *   **Improvements**
-      *   Fixed various race conditions and unsafe head usage.
-      *   Improved error handling for `CROSSSLOT` operations.
-      *   Refactored codebase for better maintainability (Cluster separation).
+  *   **Breaking: supported modules are separated from internal ones (ADR-0010)**
+      *   The main library re-exports only supported modules, which follow the
+          PVP. Modules with `Internal` in their name carry no stability promise
+          and are available only from the new public sub-library
+          `hask-redis-mux:internal`. Add `hask-redis-mux:internal` to
+          `build-depends` if you need them.
+      *   `Database.Redis.Internal.Multiplexer` and
+          `Database.Redis.Internal.MultiplexPool` are no longer re-exported by
+          the main library; depend on `hask-redis-mux:internal` instead.
+      *   The `hask-redis-mux:cluster` sub-library is now private. Replace a
+          dependency on it with `hask-redis-mux` for the supported modules and
+          `hask-redis-mux:internal` for the `Internal` ones.
+      *   `Database.Redis.Cluster.Client`:
+          *   Removed `ClusterError` and its pattern synonyms `MovedError`,
+              `AskError`, `ClusterDownError`, `TryAgainError`,
+              `CrossSlotError`, `RedisCommandError`, `MaxRetriesExceeded`,
+              `TopologyError`, `ConnectionError`, `ConnectionTimeoutError`,
+              `ClusterAuthenticationError` and `ClusterClientClosed`. Use
+              `RedisClientError` and match its constructors directly:
+              `RedisClusterError (RedisMoved slot host port)`,
+              `RedisClusterError (RedisAsk slot host port)`,
+              `RedisClusterError (RedisClusterDown message)`,
+              `RedisClusterError (RedisTryAgain message)`,
+              `RedisClusterError (RedisCrossSlot message)`,
+              `RedisServerError message`,
+              `RedisClusterError (RedisRetryExhausted attempts lastError)`,
+              `RedisClusterError (RedisTopologyFailure message)`,
+              `RedisTransportError cause` (for connection, setup-timeout and
+              cluster-authentication failures; recover the cause with
+              `fromException`) and
+              `RedisLifecycleError RedisClientClosed`.
+          *   Moved `executeKeyedClusterCommandUsingDelay` and
+              `executeKeylessClusterCommandUsingDelay` to
+              `Database.Redis.Cluster.Internal.ClientImplementation`. Use
+              `executeKeyedClusterCommand` and `executeKeylessClusterCommand`.
+          *   Moved `RedirectionInfo (..)` and `parseRedirectionError` to
+              `Database.Redis.Cluster.Internal.ClientImplementation`.
+              `forwardClusterFrame` stays supported and handles redirects for
+              protocol adapters.
+      *   `Database.Redis.Command`:
+          *   `RedisCommandClient` is abstract: its constructor and
+              `unRedisCommandClient` are no longer exported. Run a program with
+              `runRedisCommandClient`. `ClientState` is exported without its
+              constructor.
+          *   Moved the `ClientState` constructor, the `RedisCommandClient`
+              constructor and `unRedisCommandClient`, `wrapInRay`, `showBS`,
+              `parseWith`, `parseManyWith`, `encodeSetBuilder` and
+              `encodeGetBuilder` to the new module
+              `Database.Redis.Command.Internal`. Use `encodeCommand` or
+              `encodeCommandBuilder` to encode a command.
+          *   Removed `geoRadiusFlagToList`, `geoSearchFromToList`,
+              `geoSearchByToList` and `geoSearchOptionToList`. The geo commands
+              take the flag types directly.
+      *   Configuration:
+          *   Removed `standaloneMultiplexerCount` from `StandaloneConfig`. It
+              was never read; a standalone client has one multiplexer.
+          *   Removed `maxRetries` from `PoolConfig`. It was never read; set
+              `clusterMaxRetries` in `ClusterConfig`.
+          *   Removed `useTLS` from `PoolConfig`. It only chose the phase a
+              setup timeout reported. The new `Client` method
+              `connectionSetupPhase` supplies it per transport:
+              `TLSConnectionSetup` for `TLSClient`, `PlaintextConnectionSetup`
+              for `PlainTextClient`, and `ConnectorSetup` by default.
+      *   `Database.Redis` no longer re-exports `reconnectBackoffDelays`; import
+          it from `Database.Redis.Standalone`.
+      *   New `isConnectionLost :: RedisClientError -> Bool`, exported from
+          `Database.Redis.Standalone` and `Database.Redis`, tells a command that
+          failed because the connection was lost from one on a client the caller
+          closed (`RedisClientClosed`). Use it instead of matching the internal
+          `MultiplexerDead` cause.
+  *   **Breaking: commands return their natural result types**
+      *   Every `RedisCommands` method, and every command in
+          `Database.Redis.Env`, now returns one fixed type that matches its
+          reply instead of any `FromResp a`. Discarded and printed results no
+          longer need annotations: `_ <- set "k" "v"`, `void (del ["k"])` and
+          `n <- incr "k"; liftIO (print n)` compile as written.
+      *   Types: `()` for `auth`, `set`, `psetex`, `bulkSet`, `flushAll`,
+          `setex`, `rename`, `pfmerge`, `lset`, `ltrim` and `clientSetInfo`;
+          `Integer` for `decr`, `dbsize`, `del`, `exists`, `incr`, `append`,
+          `strlen`, `incrby`, `decrby`, `hset`, `lpush`, `ttl`, `unlink`,
+          `pfcount`, `rpush`, `sadd`, `scard`, `srem`, `hdel`, `hlen`,
+          `hincrby`, `llen`, `linsert`, `lrem`, `zadd`, `zrem`, `zcard`,
+          `zcount`, `zrangestore`, `geoadd` and `geosearchstore`; `Bool` for `setnx`, `hexists`,
+          `expire`, `persist`, `renamenx`, `pfadd`, `sismember` and `hsetnx`;
+          `ByteString` for `ping` and `keyType`; `Maybe ByteString` for `get`,
+          `getdel`, `getex`, `hget`, `lindex`, `lpop`, `rpop`, `spop` and
+          `srandmember`; `[ByteString]` for `lrange`, `smembers`, `sdiff`,
+          `sinter`, `sunion`, `hkeys`, `hvals` and `zrange`;
+          `[Maybe ByteString]` for `mget`, `hmget` and `geohash`;
+          `[(ByteString, ByteString)]` for `hgetall`; `Double` for
+          `incrbyfloat`, `hincrbyfloat` and `zincrby`; `Maybe Double` for
+          `zscore` and `geodist`; `Maybe Integer` for `zrank` and `zrevrank`;
+          `[Maybe (Double, Double)]` for `geopos`; and raw `RespData` for
+          `clusterSlots` and the `georadius*`/`geosearch` queries, whose reply
+          shape depends on their flags.
+      *   Commands that return stored values gain an `…As` variant that decodes
+          the reply to any `FromResp` type: `getAs`, `mgetAs`, `getdelAs`,
+          `getexAs`, `hgetAs`, `hmgetAs`, `hvalsAs`, `hgetallAs`, `lrangeAs`,
+          `lindexAs`, `lpopAs`, `rpopAs`, `smembersAs`, `spopAs`,
+          `srandmemberAs`, `sdiffAs`, `sinterAs`, `sunionAs` and `zrangeAs`.
+          A reply that does not match the requested type still fails with
+          `RedisConversionError`.
+      *   New `FromResp` instances for `Double`, `Maybe Double`,
+          `Maybe Integer`, `[Maybe ByteString]`, `[(ByteString, ByteString)]`
+          and `[Maybe (Double, Double)]`.
+      *   `CommandDescriptor` and the single interpreter are unchanged
+          (ADR-0003); standalone, cluster, sequential and environment backends
+          all get the new types.
+      *   Migration: remove the result annotation. If you decoded a stored value
+          to another type (say `Maybe Text`), call the `…As` variant, e.g.
+          `Redis.getAs "k" :: m (Maybe Text)`. If you decoded a count, flag or
+          status to another type, decode the natural result instead, e.g.
+          compare `del`'s `Integer` with `0` rather than reading it as `Bool`.
+  *   **Commands in an application's own monad stack**
+      *   New module `Database.Redis.Env`: every Redis command as a plain
+          function constrained by `(MonadReader env m, HasRedis env, MonadIO m)`,
+          so commands run directly in `ReaderT`/`StateT` application stacks.
+          Import it qualified. There is no `auth`; clients authenticate when they
+          are created.
+      *   New `HasRedis` class says where an environment holds its client;
+          switching between standalone and cluster changes only its
+          `RedisClientOf` instance. New `RedisBackend` class, with instances for
+          `StandaloneClient` and `ClusterClient`, is the single way commands
+          reach a client, including the `RedisCommands` instances of
+          `StandaloneCommandClient` and `ClusterCommandClient`.
+      *   Environment commands throw `RedisClientError`. New `tryRedis` (over
+          `MonadCatch`) returns it as `Left` and never catches asynchronous
+          exceptions. The runners still return `Either RedisClientError a`
+          (ADR-0008).
+      *   `StandaloneClient` and `ClusterClient` are their own `HasRedis`
+          environments, and `StandaloneCommandClient` and `ClusterCommandClient`
+          gain `MonadReader` and `MonadCatch` instances, so the new commands and
+          `tryRedis` also work inside `runStandaloneClient` and
+          `runClusterCommandClient`. The existing API is unchanged; no migration
+          is needed.
+      *   `Database.Redis` re-exports `HasRedis`, `RedisBackend` and `tryRedis`.
+      *   New dependency: `exceptions`.
+  *   **Breaking: clients own their connection deadline and authentication**
+      *   Each client applies its setup deadline exactly once, with
+          authentication inside it. Pass cluster and standalone constructors an
+          untimed connector such as `clusterPlaintextConnector`.
+      *   Removed `clusterPlaintextConnectorWithTimeout`,
+          `clusterTLSConnectorWithTimeout`, `withConnectionTimeout`,
+          `withConnectionTimeoutPhased`, `withConnectionTimeoutSupervised` and
+          `ConnectionSupervisor` from `Database.Redis.Connector` and
+          `Database.Redis`, so a connector that already carries a deadline can no
+          longer reach a client. They live on in
+          `Database.Redis.Internal.Connector`.
+      *   Removed `createClusterClientWithBoundedConnector` and the
+          failure-injection seam `createClusterClientWithFactories` from
+          `Database.Redis.Cluster.Client`.
+      *   `ClusterConfig` gains `clusterMultiplexerCount`, the multiplexers per
+          node for keyed commands (previously fixed at 1).
+      *   `StandaloneConfig` gains `standaloneConnectionTimeout`, a connect
+          deadline in seconds (5 in `defaultStandaloneConfig`). Standalone
+          clients had no connect deadline before.
+      *   The connection pool owns its connector: `createPool` takes the
+          connector, and `withConnection` no longer does.
+      *   New `connectNode` opens one connection with a deadline and optional
+          `Authentication`.
+      *   After authenticating a connection the library sends
+          `CLIENT SETINFO LIB-NAME hask-redis-mux` and `LIB-VER`. Error replies
+          to those, as from Redis older than 7.2, are ignored.
+      *   `ConnectionPhase` gains `ConnectorSetup`, reported when a connector
+          with an unknown transport is still running at the deadline.
+  *   **Opt-in standalone reconnect**
+      *   `StandaloneConfig` gains `standaloneReconnect :: Maybe
+          StandaloneReconnect`, `Nothing` by default, so existing clients still
+          never reconnect (ADR-0007). Code that builds `StandaloneConfig` with
+          record syntax must set the new field; updating
+          `defaultStandaloneConfig` needs no change.
+      *   With `Just defaultStandaloneReconnect` (or a custom policy), the
+          command that saw a transport failure still returns
+          `RedisTransportError`, and the next command reconnects before it
+          runs, once for all concurrent callers, with exponential backoff and an
+          attempt limit. Once the attempts run out the client stays dead until
+          closed. Cancellation never reconnects and close stays terminal. See
+          ADR-0009.
+      *   New exports: `StandaloneReconnect (..)`, `defaultStandaloneReconnect`
+          and `reconnectBackoffDelays`.
+  *   **No resubmitting a command whose outcome is unknown (ADR-0012)**
+      *   Cluster: a command that fails after it may have reached Redis is no
+          longer resubmitted. It returns `RedisTransportError`, and the caller
+          decides whether to repeat it (ADR-0012). The keyed retry policy still
+          retries a command that was never sent, including one that failed
+          because the node refused the connection, and a connection setup
+          timeout. Such a connection failure now carries the never-sent
+          delivery, so its cause no longer matches `fromException` for the
+          underlying `IOException`.
+      *   Standalone with `standaloneReconnect`: a command that failed before it
+          was sent is resubmitted once on the new connection. A command that may
+          have been sent is still returned as `RedisTransportError` and never
+          resubmitted.
+      *   Replacing a dead multiplexer now lives in one internal module,
+          `Database.Redis.Internal.NodeConnection`, shared by the standalone
+          client and the cluster multiplexer pool.
+  *   **One failure classifier for every runner**
+      *   `Database.Redis.RedisError` adds `classifyRedisFailure`, used by
+          `runRedis`, `runStandaloneClient`, `runRedisCommandClient` and the
+          cluster attempt loop. The same exception now becomes the same
+          `RedisClientError` whichever runner observed it.
+      *   Library exceptions declare their classification with the new
+          `RedisFailure` class and sit under `SomeRedisFailure` in the exception
+          hierarchy. Catching the concrete types (`MultiplexerException`,
+          `ConnectionPoolException`, `MultiplexPoolException`,
+          `ConnectionSetupException`, `AuthenticationFailed`,
+          `ClientReplyModeUnsupported`, `ClientReplyUncertainWrite`) is unchanged.
+      *   `runRedis` and the sequential runner now return a multiplexer parse
+          failure as `RedisProtocolError (RedisParseFailure _)` and a closed
+          connection as `RedisProtocolError RedisConnectionClosed`, as the
+          standalone and cluster runners already did.
+      *   **Behaviour change:** after a transport failure a standalone client
+          reports `RedisTransportError` (with the `MultiplexerDead` cause) instead
+          of `RedisClientClosed`. `RedisClientClosed` now means the client was
+          closed by its owner. The client still does not reconnect; see ADR-0007.
+  *   **Commands are derived from one descriptor interpreter**
+      *   `RedisCommands` gains `interpretCommandDescriptor`, its only required
+          method. Every command method has a default that builds its
+          `CommandDescriptor`, so a backend implements one method instead of
+          about ninety, and adding a command touches only its class method and
+          the generated metadata, not the sequential, standalone and cluster
+          backends.
+      *   The unreleased `RedisCommandDefinitions` record and
+          `redisCommandDefinitions` are removed from `Database.Redis.Command`;
+          each descriptor is defined in its `RedisCommands` method default.
+      *   **Breaking for custom backends:** an instance of `RedisCommands` must
+          define `interpretCommandDescriptor`.
 
-  ## 0.4.0.0 -- 2026-02-02
+  *   **Breaking: `ClusterTopology` is abstract**
+      *   `Database.Redis` and `Database.Redis.Cluster` export `ClusterTopology`
+          with no constructor or fields. `topologySlots` and `topologyAddresses`
+          are gone; `topologyNodes` and `topologyUpdateTime` are now functions
+          with the same types.
+      *   Added `fromSlotRanges`, which builds a topology from node addresses
+          and slot ranges, `ownerOf` (the address that serves a slot; same as
+          `findNodeAddressForSlot`) and `masters`.
+      *   A MOVED reply now records a provisional route for its slot instead
+          of a node with a synthetic `__redis_client_moved__:` ID, and no
+          longer copies two 16384-entry vectors. `topologyNodes` shows the
+          slot on the known node at the new address, or on no node when the
+          address is unknown; `findNodeForSlot` returns that node's ID or
+          `Nothing`.
+      *   Topology refresh asks provisional route targets first, then masters
+          that serve slots, then the seed.
+      *   Nodes that leave the topology are not evicted from the multiplexer
+          pool; the reason is recorded in
+          `Database.Redis.Cluster.Internal.Topology`.
+  *   **Shared incremental RESP decoder**
+      *   `Database.Redis.Resp` adds incremental decoding: `decodeStep` decodes
+          one frame, and `Decoder` (`newDecoder`, `feedDecoder`,
+          `finishDecoder`) drains every complete frame from a stream of chunks.
+          Each takes an explicit `DecodeLimit` and fails with one `DecodeError`
+          (`DecodeMalformed`, `DecodeUnknownType`, `DecodeLimitExceeded`,
+          `DecodeEndOfInput`).
+      *   `respValueGrammar` decodes `RespData`; `respFrameGrammar` frames every
+          RESP3 value and returns its original bytes as a `RespFrame`, with a
+          `RespData` when the value is inside the subset.
+      *   `parseManyWith` and the multiplexer reader use the shared decoder.
+          Protocol, parse and connection-closed errors are unchanged in kind;
+          parse failure messages now come from `renderDecodeError`.
+      *   `parseRespData` now fails immediately on an unknown type byte instead
+          of waiting for the rest of the input.
+  *   **Breaking: `ClusterClient` is abstract**
+      *   `Database.Redis` and `Database.Redis.Cluster.Client` export
+          `ClusterClient` with no constructor or fields. Code that read
+          `clusterTopology`, `clusterConnectionPool`, `clusterConfig`,
+          `clusterConnector`, `clusterRefreshLock` or `clusterMultiplexPool`
+          uses the operations below instead.
+      *   Added `clusterTopologySnapshot`, a read-only snapshot of the client's
+          current topology. It replaces `readTVarIO (clusterTopology client)`.
+      *   Added `forEachMaster`, which runs one command on every master in the
+          current topology concurrently and returns each master's result,
+          sorted by address. It does not refresh the topology first, fail fast,
+          retry or follow redirects.
+      *   `connectClusterNode` replaces `clusterConnector`. For a standalone
+          pool, use `Database.Redis.Cluster.ConnectionPool` directly.
+  *   **Breaking: cluster test seams removed from `Database.Redis.Cluster.Client`**
+      *   Removed `RetryRoute`, `classifyClusterReply`, `detectRedirection` and
+          `withRetryAndRefreshUsing`, which existed only for tests; there is no
+          replacement.
+  *   **Breaking: RESP frame forwarding replaces command classification**
+      *   Added `forwardClusterFrame`, which validates, routes and sends one
+          client RESP frame through a `ClusterClient` and returns the reply a
+          single Redis server would send. Redis error replies, such as
+          `WRONGTYPE`, are returned verbatim; a cross-slot request gets
+          `-CROSSSLOT …`; grammar, transport and topology failures become
+          `-ERR` replies.
+      *   Added `clusterMasterAddresses` and `connectClusterNode` so protocol
+          adapters no longer read `ClusterClient` record fields.
+      *   Removed `Database.Redis.Cluster.Commands` (`classifyCommand`,
+          `CommandRouting`, `keylessCommands`, `requiresKeyCommands`) and the
+          internal `Database.Redis.Cluster.Internal.RawCommand` module.
+  *   **Breaking unified public error model**
+      *   Sequential, standalone, cluster, low-level command, and topology-refresh
+          runners now return `Either RedisClientError`; the previous mixture of
+          thrown exceptions, `MonadFail`, and `Either ClusterError` is removed.
+      *   `RedisClientError` layers server, conversion, protocol, transport,
+          cluster, and lifecycle failures. Retry, setup, action, and cleanup
+          failures retain structured nested causes rather than display strings.
+      *   Public exception boundaries rethrow asynchronous cancellation instead
+          of converting it to `Left`.
+      *   Redis error replies can no longer decode successfully as `()` or raw
+          `RespData`.
 
-  *   **Azure Integration**
-      *   Added `azure-redis-connect` python script for Azure Redis Cache discovery and connectivity.
-      *   Added support for Entra authentication (username/OID retrieval from JWT).
-  *   **Performance Optimization**
-      *   Optimized data filling with parallel noise generation strategies.
-      *   Optimized connection handling (parallel connections adjustment).
-  *   **DevOps**
-      *   Added agent testing infrastructure.
+  *   **Qualified RESP support**
+      *   Command parsing and encoding are RESP2-first, with RESP3-shaped map
+          and set aggregates only. RESP3 session and scalar types remain
+          unsupported by command APIs; pinned tunnel opaque forwarding is
+          documented separately.
+  *   **Bounded multiplexer backpressure**
+      *   Each multiplexer now admits at most 4,096 submitted-but-not-yet-completed
+          commands across queued, writer-owned, and reader-owned states.
+      *   Writer drains are capped at 512 commands per batch instead of draining
+          the entire ready queue unconditionally.
+      *   Completion, parser failure, connection close, destroy, and cancelled
+          waiters all release admission capacity exactly once.
+      *   `MultiplexerBackpressureBench` documents the synthetic stalled-server
+          tradeoff: lower peak residency from 93.0 MiB to 60.0 MiB in exchange
+          for lower overload throughput and higher p99 latency, while
+          `MultiplexerSpec` covers admission closure, parser failure, and
+          cancellation release paths.
+  *   **Connection-pool synchronization API change**
+      *   `ConnectionPool(..)` now exposes per-node synchronization state rather than
+          the former single pool-wide `MVar`; code that constructed or inspected this
+          record must use `createPool`, `withConnection`, `getConnectionPoolStats`, and
+          `closePool` instead.
+      *   Pool closure is terminal at checkout linearization: idle checkouts,
+          queued direct handoffs, reservations, and newly connecting checkouts
+          reject once `closePool` has marked the pool closed. Leases acquired
+          before that point remain valid and are closed when returned.
+  *   **Expanded public Redis command API**
+      *   Added 39 previously missing `RedisCommands` methods: `append`, `strlen`,
+          `setex`, `incrby`, `decrby`, `incrbyfloat`, `getdel`, `getex`, `persist`,
+          `keyType`, `rename`, `renamenx`, `unlink`, `pfadd`, `pfcount`, `pfmerge`,
+          `srem`, `sdiff`, `sinter`, `sunion`, `spop`, `srandmember`, `hgetall`,
+          `hlen`, `hsetnx`, `hincrby`, `hincrbyfloat`, `linsert`, `lset`, `ltrim`,
+          `lrem`, `zrem`, `zcard`, `zscore`, `zrank`, `zrevrank`, `zcount`,
+          `zincrby`, and `zrangestore`.
+      *   Direct, standalone multiplexed, and cluster clients implement the new
+          methods. A downstream `RedisCommands` instance gets them from their
+          defaults once it defines `interpretCommandDescriptor`.
+      *   Cluster dispatch validates the new command grammar and all participating
+          keys before sending. `ZCOUNT` score ranges match the pinned Redis 7.2
+          `zslParseRange` boundary, including exclusive finite and infinite bounds.
+  *   **Bounded connection setup**
+      *   `PoolConfig.connectionTimeout` now uses a supervised wall-clock deadline for DNS, TCP connect, and TLS context/handshake setup.
+      *   Timeout cleanup aborts failed TLS setup instead of waiting for graceful `bye`, with exactly-once registered transport cleanup.
+      *   Setup timeouts preserve the transport phase and endpoint in `ConnectionSetupTimeout` and participate in bounded cluster retries.
+      *   Added timeout-aware direct helpers; legacy raw connector helpers remain intentionally unbounded for API compatibility.
+      *   Plaintext and TLS setup failures close partially allocated sockets; the separate 300-second post-connect receive timeout is unchanged.
+  *   **Per-connection cluster authentication**
+      *   Added `Password` and `ACL` credentials that authenticate seed, pooled, multiplexed, redirected, and replacement connections before use.
+      *   Password authentication uses `AUTH password`; named ACL authentication uses `HELLO 2 AUTH username password` and never negotiates RESP3.
+      *   Cluster runtime `auth` now rejects its misleading one-socket behavior.
+  *   **Authoritative MOVED recovery**
+      *   MOVED commands retry directly at the advertised target without sending `ASKING`, and patch the affected slot before the retry.
+      *   Full topology refresh uses a bounded candidate list of the redirect target, known masters, and the original seed.
+      *   Concurrent MOVED patches survive stale in-flight refreshes, while connector and refresh failures remain in the typed retry result.
+  *   **Central cluster error classification**
+      *   MOVED, ASK, TRYAGAIN, CLUSTERDOWN, CROSSSLOT, and ordinary Redis errors now share one strict reply classifier across keyed, keyless, and redirected paths.
+      *   TRYAGAIN retries the current route with bounded saturating exponential backoff; CLUSTERDOWN performs a best-effort refresh before bounded backoff without replacing the Redis cause when refresh validation or I/O fails.
+      *   CROSSSLOT and ordinary server errors return immediately as typed `RedisClientError` values, preserving the complete server error payload.
+  *   **Strict smart routing**
+      *   Smart cluster routing now validates commands, subcommands, and argument counts against the pinned Redis 7.2 metadata before dispatch.
+      *   Unknown or malformed commands and cross-slot multi-key requests are rejected instead of falling through to first-argument routing.
+  *   **`CLIENT REPLY OFF` and `SKIP` are rejected on shared connections**
+      *   Standalone and cluster clients fail `clientReply OFF` and
+          `clientReply SKIP` with `ClientReplyModeUnsupported` before sending
+          anything, because both would change replies for every caller sharing
+          the connection.
+      *   On a sequential connection, use the new `sendCommandWithoutReply`
+          while replies are off, and `sendClientReplySkipAndCommand` in place of
+          `clientReply SKIP`.
+  *   **Stricter TLS verification switch**
+      *   `REDIS_CLIENT_TLS_INSECURE` disables certificate verification only
+          when set to exactly `1`. Unset, empty, `0` and `false` keep it on, and
+          any other value fails. Before, any non-empty value, even `0`,
+          disabled it.
+  *   **Fixes**
+      *   Hash tags are honoured anywhere in a key, as in Redis:
+          `prefix{user}:profile` now hashes `user`. Before, only a tag at the
+          start of the key counted, so such keys were routed to the wrong slot.
+      *   `RespMap` is encoded with the RESP3 `%` marker instead of `*`.
+      *   RESP lines must end in exactly CRLF, and `parseStrict` rejects
+          trailing bytes after the first value.
+      *   A malformed, incomplete or overlapping `CLUSTER SLOTS` reply is
+          rejected instead of producing a partial topology.
+      *   Closing a client or destroying a multiplexer wakes the commands still
+          in flight with an error instead of leaving them blocked, and later
+          commands fail instead of reopening connections.
+      *   Cancelling a caller during connection-pool checkout no longer leaks
+          its slot or connection.
+  *   **Wider dependency bounds**
+      *   Allows `base` 4.22 (GHC 9.14), `containers` 0.8,
+          `crypton-x509-system` up to 1.10, `iproute` 1.8, `time` up to 1.16 and
+          `tls` up to 2.7.
 
-  ## 0.3.0.0 -- 2025-10-15
-
-  *   **Command Expansion**
-      *   Added support for Geo commands.
-      *   Expanded standard Redis command set support.
-  *   **Build System**
-      *   Added `flake.nix` for modern Nix support.
-      *   Fixed inefficient store usage in build.
-  *   **Testing**
-      *   Added tunneling tests.
-
-  ## 0.2.0.0 -- 2025-03-28
-
-  *   **New Architectures**
-      *   Added "Tunnel mode" for proxying Redis connections.
-      *   Added TLS client support.
-      *   Added Pipelining support for improved throughput.
-  *   **CLI & Usability**
-      *   Added argument parsing for the CLI application.
-      *   Added support for arrow key navigation in CLI.
-      *   Added DNS resolution support.
-  *   **Core Improvements**
-      *   Refactored RESP parsing logic.
-      *   Improved Incremental network reading (State monad refactor).
-      *   Added basic E2E testing framework.
-
-  ## 0.1.0.0 -- 2025-02-11
+  ## 0.1.0.1 -- 2026-02-16
 
   *   First version.
-  *   Basic RESP data types.
-  *   Simple plaintext client implementation.
+  *   RESP2-first parser, encoder, and direct client basics.
+  *   Initial TLS, routing, and typed response conversion APIs.
 changelog-type: markdown
 description: |
   # hask-redis-mux
 
   [![Hackage](https://img.shields.io/hackage/v/hask-redis-mux.svg)](https://hackage.haskell.org/package/hask-redis-mux)
-  [![CI](https://github.com/sspeaks/redis-client/actions/workflows/ci.yml/badge.svg)](https://github.com/sspeaks/redis-client/actions)
+  [![CI](https://github.com/sspeaks/redis-client/actions/workflows/runTests.yml/badge.svg)](https://github.com/sspeaks/redis-client/actions/workflows/runTests.yml)
 
-  A multiplexed Redis client library for Haskell with full RESP protocol support,
-  Redis Cluster topology discovery, connection pooling, and TLS.
+  A multiplexed Redis client library for Haskell with RESP2-first command
+  support, Redis Cluster topology discovery, connection pooling, and TLS.
+
+  ## RESP support
+
+  The command client parses and encodes this exact `RespData` subset:
+
+  - RESP2 simple strings, errors, integers, bulk strings (including null bulk
+    strings), and non-null arrays.
+  - RESP3-shaped maps and sets as aggregate values.
+
+  This is not full RESP3 support. The command parser does not interpret RESP3
+  pushes, attributes, streamed encodings, booleans, doubles, big numbers, bulk
+  errors, verbatim strings, or arbitrary module replies. The client also does not
+  negotiate RESP3 session semantics; authenticated connections explicitly retain
+  RESP2 with `HELLO 2`.
+
+  `Database.Redis.Resp` also owns incremental decoding. `decodeStep` decodes one
+  frame and a `Decoder` drains every complete frame from a stream of chunks; both
+  take an explicit `DecodeLimit` (`NoDecodeLimit` or `MaxFrameBytes`), report the
+  end of input explicitly, and fail with a single `DecodeError` that callers map
+  into their own errors. One grammar frames every RESP3 type: `respValueGrammar`
+  decodes the `RespData` subset and rejects everything else, while
+  `respFrameGrammar` frames any complete RESP3 value, including streamed values,
+  and returns its original bytes with a `RespData` only when the value is inside
+  the subset. The pinned cluster tunnel uses it to forward values it does not
+  rewrite byte-for-byte. Framing is transport compatibility only and does not
+  make those RESP3 types available to command APIs.
 
   ## Features
 
@@ -109,79 +504,655 @@ description: |
   - **Bracket-style resource management** — `withStandaloneClient` / `withClusterClient` for exception-safe cleanup
   - **Connection pooling** — automatic pool management for cluster nodes
 
+  `Database.Redis` is the stable convenience facade for the documented
+  standalone and cluster lifecycle APIs, including `runRedis`,
+  `defaultStandaloneConfig`, `withStandaloneClient`, `withClusterClient`, and
+  `runClusterCommandClient`. Advanced connection, pooling, and raw-command APIs
+  remain available from their named modules. The legacy top-level package
+  library retains its internal multiplexing re-exports for source compatibility,
+  but they are intentionally not part of the `Database.Redis` facade.
+
+  ### Multiplexer backpressure and response-channel retention
+
+  Each command submitted to a multiplexer gets a *response channel*, where the
+  reader thread delivers that command's response. (A response channel has
+  nothing to do with a cluster hash slot.) Each multiplexer owns its own
+  channel pool and retains at most **256 idle response channels**, set by
+  `multiplexerChannelRetention` in `MultiplexerConfig`; callers never create or
+  pass a pool. Channels are striped by capability and return to the stripe
+  where they were acquired, preserving local reuse even when cancellation
+  cleanup runs on another thread. Channels allocated during a traffic burst
+  above that cap are released to the runtime after their response or failure
+  is observed; they are never reused before completion.
+
+  The retention cap bounds post-burst retention, while the separate admission
+  cap below bounds total outstanding commands. The cap was selected as 16
+  channels across each of the 16 capability stripes: sufficient for the normal
+  low-concurrency path while avoiding a permanently retained channel for every
+  transient request in large bursts.
+
+  Each multiplexer also applies bounded backpressure before queue admission:
+
+  - At most **4,096 total submitted-but-not-yet-completed commands** may exist
+    across the command queue, the writer-owned active batch, and the pending
+    response queue.
+  - The writer sends at most **512 commands per batch** before returning to the
+    shared queue, so a stalled connection cannot accumulate one arbitrarily large
+    builder or delay later commands behind an unlimited drain.
+  - Completion, parser failure, connection close, and cancelled waiters all
+    release their admission capacity exactly once.
+
+  `SlotPoolBurstBench` exercises 64, 1,024, and 4,096 outstanding commands plus
+  a 1,024-command cancellation burst with RTS statistics enabled. On the
+  reference local run, the 4,096-command burst retained 256 channels, allocated
+  17,814,464 bytes, reached 8,388,608 bytes peak residency, settled at 590,792
+  bytes live after GC, and
+  completed at 857k operations/second with 0.24 microseconds p99 wait latency.
+  The cancellation burst retained the same 256 channels, allocated 3,339,312 bytes,
+  and settled at 0.21 MiB
+  after GC. These synthetic transport measurements isolate channel lifecycle costs;
+  they are not Redis network throughput claims.
+
+  `MultiplexerBackpressureBench` drives 8,192 concurrent 4 KiB `SET` commands
+  against a deliberately stalled synthetic server and reports peak outstanding
+  commands, peak residency, mutator/GC/total CPU-seconds, throughput, and
+  p50/p95/p99 latency. Run it with RTS stats enabled (`+RTS -T -s -RTS`) so the
+  machine-readable line and the RTS summary expose overload CPU costs. The
+  benchmark accepts two modes:
+
+  - `baseline` disables the new bounds for this workload by setting both limits
+    to 8,192, approximating the legacy "drain everything / admit everything"
+    behavior.
+  - `bounded` uses the production defaults of 4,096 outstanding commands and 512
+    commands per writer batch.
+
+  On the reference local run, `baseline` peaked at **8,192** outstanding
+  commands, **93.0 MiB** peak residency, **10.6k ops/s**, and **623 ms** p99
+  latency. The bounded run plateaued at **4,096** outstanding commands,
+  **60.0 MiB** peak residency, **7.1k ops/s**, and **1.04 s** p99 latency while
+  keeping writer batches capped at **512** commands. This synthetic overload
+  benchmark intentionally trades some peak throughput and tail latency for a
+  documented memory ceiling under stalled-server conditions.
+
   ## Installation
 
   Add to your `.cabal` file:
 
   ```cabal
-  build-depends: hask-redis-mux >= 0.1 && < 0.2
+  build-depends:
+    hask-redis-mux >= 0.3 && < 0.4,
+    mtl >= 2.3 && < 2.4,
+    text >= 2.1 && < 2.2
   ```
+
+  `text` and `mtl` are needed only by the examples below that use `Text` and
+  the `ReaderT`/`StateT` application stack.
+
+  ## Versioning and releases
+
+  `hask-redis-mux` follows the Haskell PVP independently of the `redis-client`
+  executable. Breaking API changes bump the major component, additive API changes
+  increment the minor component, and compatible fixes update the patch level. The
+  package usually advances on its own; it only releases alongside the CLI when a
+  single commit intentionally ships both packages.
+
+  The release tag for this package is `hask-redis-mux-vX.Y.Z.W`. That tag must
+  match the version in `hask-redis-mux.cabal` and the dated top version heading
+  in `hask-redis-mux/CHANGELOG.md`. It creates a namespaced GitHub Release with
+  the package source distribution; Hackage publication remains a manual step.
+  The repository-wide release checklist lives in
+  [`../docs/release-process.md`](../docs/release-process.md).
 
   ## Quick Start
 
   ```haskell
   {-# LANGUAGE OverloadedStrings #-}
-  import Database.Redis
+
+  import Database.Redis ( defaultStandaloneConfig
+                        , runRedis )
+  import qualified Database.Redis as Redis
 
   main :: IO ()
   main = do
     -- Connect to localhost:6379, run commands, auto-close
     result <- runRedis defaultStandaloneConfig $ do
-      set "greeting" "hello"
-      (val :: ByteString) <- get "greeting"
-      return val
-    print result  -- "hello"
+      Redis.set "greeting" "hello"
+      Redis.get "greeting"
+    print result  -- Right (Just "hello")
   ```
 
-  ## Typed Returns with FromResp
+  ## Importing the library
 
-  Commands return polymorphic types via the `FromResp` typeclass. Just add a
-  type annotation and the response is parsed automatically:
+  Import the types and runners you use by name, and import the module a second
+  time, qualified, for the commands:
+
+  - `import Database.Redis (ByteString, defaultStandaloneConfig, runRedis)`
+  - `import qualified Database.Redis as Redis`
+
+  Commands then read as `Redis.get`, `Redis.set` and `Redis.incr`. Command
+  functions are named after the Redis commands they send, so some of them
+  clash with common Haskell names: `get` with `get` from `Control.Monad.State`,
+  and `set` with `set` from lens. The qualified
+  import keeps the Redis names without the clash, the same way `Data.Map` is
+  used as `Map.lookup` and `Map.filter`. Every example in this README follows
+  this convention.
+
+  ## Result types
+
+  Each command returns the type its reply naturally has, so results need no
+  annotation: `set` returns `()`, `get` returns `Maybe ByteString`, `incr` and
+  `del` return `Integer`, `expire` returns `Bool`, and `mget` returns
+  `[Maybe ByteString]`. The type is in each command's signature.
+
+  Commands that return stored values also have an `…As` variant that decodes
+  the reply to any `FromResp` type, such as `Text` or your own type: `getAs`,
+  `mgetAs`, `getdelAs`, `getexAs`, `hgetAs`, `hmgetAs`, `hvalsAs`, `hgetallAs`,
+  `lrangeAs`, `lindexAs`, `lpopAs`, `rpopAs`, `smembersAs`, `spopAs`,
+  `srandmemberAs`, `sdiffAs`, `sinterAs`, `sunionAs` and `zrangeAs`. A reply
+  that does not decode to the requested type fails with `RedisConversionError`.
 
   ```haskell
-  runRedis defaultStandaloneConfig $ do
-    set "counter" "42"
+  {-# LANGUAGE OverloadedStrings #-}
 
-    (n :: Integer)      <- get "counter"   -- 42
-    (bs :: ByteString)  <- get "counter"   -- "42"
-    (mt :: Maybe Text)  <- get "missing"   -- Nothing
-    (ok :: Bool)        <- set "k" "v"     -- True (from +OK)
+  import Data.Text (Text)
+  import Database.Redis ( StandaloneCommandClient
+                        , defaultStandaloneConfig
+                        , runRedis )
+  import qualified Database.Redis as Redis
+
+  main :: IO ()
+  main = do
+    result <- runRedis defaultStandaloneConfig $ do
+      Redis.set "counter" "42"
+      n <- Redis.incr "counter"
+      value <- Redis.get "counter"
+      text <- Redis.getAs "missing" :: StandaloneCommandClient (Maybe Text)
+      return (n, value, text)
+    print result  -- Right (43,Just "43",Nothing)
   ```
+
+  ## Additional Core Commands (since 0.3.0.0)
+
+  Version 0.3.0.0 adds typed wrappers for:
+
+  - Strings: `append`, `strlen`, `setex`, `incrby`, `decrby`, `incrbyfloat`,
+    `getdel`, and `getex`.
+  - Hashes and lists: `hgetall`, `hlen`, `hsetnx`, `hincrby`, `hincrbyfloat`,
+    `linsert`, `lset`, `ltrim`, and `lrem`.
+  - Sets and HyperLogLog: `srem`, `sdiff`, `sinter`, `sunion`, `spop`,
+    `srandmember`, `pfadd`, `pfcount`, and `pfmerge`.
+  - Sorted sets and keys: `zrem`, `zcard`, `zscore`, `zrank`, `zrevrank`,
+    `zcount`, `zincrby`, `zrangestore`, `persist`, `keyType`, `rename`,
+    `renamenx`, and `unlink`.
+
+  Like every other command, they return their reply's natural type. In a cluster, every key of a multi-key wrapper must share a hash
+  slot; mismatched keys fail locally with `CROSSSLOT` before a command is sent.
+  `getex` and `zrangestore` accept their Redis option tokens as `ByteString`
+  lists and validate them against the bundled Redis 7.2 command metadata.
+
+  A custom `RedisCommands` instance implements only
+  `interpretCommandDescriptor`: every command method has a default that builds
+  its `CommandDescriptor` and sends it through that method, so new commands need
+  no changes in downstream instances. Requiring `interpretCommandDescriptor` is
+  itself a PVP breaking change and is therefore part of the 0.3.0.0 release.
 
   ## Bracket Pattern (Recommended)
 
   Use bracket-style functions for exception-safe resource management:
 
   ```haskell
-  -- Standalone
-  withStandaloneClient config $ \client ->
-    runStandaloneClient client $ do
-      set "key" "value"
-      get "key"
+  {-# LANGUAGE OverloadedStrings #-}
 
-  -- Cluster
-  withClusterClient clusterConfig connector $ \client ->
-    runClusterCommandClient client $ do
-      set "key" "value"
-      get "key"
+  import Database.Redis ( ByteString
+                        , ClusterConfig (..)
+                        , NodeAddress (..)
+                        , PoolConfig (..)
+                        , RedisClientError (..)
+                        , clusterPlaintextConnector
+                        , defaultStandaloneConfig
+                        , runClusterCommandClient
+                        , runStandaloneClient
+                        , withClusterClient
+                        , withStandaloneClient )
+  import qualified Database.Redis as Redis
+
+  standaloneExample :: IO (Either RedisClientError (Maybe ByteString))
+  standaloneExample =
+    withStandaloneClient defaultStandaloneConfig $ \client ->
+      runStandaloneClient client $ do
+        Redis.set "key" "value"
+        Redis.get "key"
+
+  clusterExample :: IO (Either RedisClientError (Maybe ByteString))
+  clusterExample =
+    withClusterClient exampleClusterConfig clusterPlaintextConnector $ \client ->
+      runClusterCommandClient client $ do
+        Redis.set "{example}:key" "value"
+        Redis.get "{example}:key"
+
+  exampleClusterConfig :: ClusterConfig
+  exampleClusterConfig = ClusterConfig
+    { clusterSeedNode = NodeAddress "localhost" 7000
+    , clusterPoolConfig = PoolConfig
+        { maxConnectionsPerNode = 2
+        , connectionTimeout = 5
+        , poolAuthentication = Nothing
+        }
+    , clusterMaxRetries = 3
+    , clusterRetryDelay = 100000
+    , clusterTopologyRefreshInterval = 600
+    , clusterMultiplexerCount = 1
+    , clusterAuthentication = Nothing
+    }
   ```
+
+  The callback owns the client only for its duration. When it returns or throws,
+  the library permanently closes every plaintext or TLS transport acquired by
+  that client. Teardown is idempotent and each transport finalizer runs exactly
+  once. A client or pool must not be reused after bracket exit or explicit close:
+  later submissions return a typed closed-client/pool failure and never reconnect.
+
+  ## Using it in an application
+
+  Inside an application stack, such as `ReaderT Env (StateT AppState IO)`, use
+  the commands from `Database.Redis.Env`. They run in any monad that can read
+  an environment holding a client, so a Redis call sits next to reads and
+  updates of the application's own state. Give the environment a `HasRedis`
+  instance that says where the client lives:
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE TypeFamilies #-}
+
+  import Control.Monad.Reader (ReaderT, asks, runReaderT)
+  import Control.Monad.State (StateT, evalStateT, modify)
+  import Database.Redis ( ByteString
+                        , HasRedis (..)
+                        , RedisClientError
+                        , StandaloneClient
+                        , defaultStandaloneConfig
+                        , tryRedis
+                        , withStandaloneClient )
+  import qualified Database.Redis.Env as Redis
+
+  data Env = Env
+    { envPrefix :: ByteString
+    , envRedis  :: StandaloneClient
+    }
+
+  instance HasRedis Env where
+    type RedisClientOf Env = StandaloneClient
+    redisClient = envRedis
+
+  newtype AppState = AppState { lastVisits :: Integer }
+
+  type App = ReaderT Env (StateT AppState IO)
+
+  recordVisit :: ByteString -> App (Either RedisClientError Integer)
+  recordVisit page = do
+    prefix <- asks envPrefix
+    result <- tryRedis (Redis.incr (prefix <> page))
+    case result of
+      Right visits -> modify (\state -> state { lastVisits = visits })
+      Left _       -> pure ()
+    pure result
+
+  main :: IO ()
+  main =
+    withStandaloneClient defaultStandaloneConfig $ \client -> do
+      result <- evalStateT
+        (runReaderT (recordVisit "home") (Env "visits:" client))
+        (AppState 0)
+      print result
+  ```
+
+  - **Standalone or cluster.** To use a cluster, hold a `ClusterClient` in the
+    environment and change only the instance:
+    `type RedisClientOf Env = ClusterClient PlainTextClient`. Code written
+    against `(MonadReader env m, HasRedis env, MonadIO m)` runs on either.
+  - **Errors.** A failed command throws `RedisClientError` in your monad.
+    `tryRedis` returns it as `Left` and catches nothing else; asynchronous
+    exceptions such as cancellation are always rethrown. In a `StateT` stack,
+    state changes made inside the failed `tryRedis` block are discarded. See
+    [ADR-0008](../docs/adr/0008-throw-from-environment-commands.md).
+  - **Existing runners.** Each client is its own environment, so these commands
+    also work inside `runStandaloneClient` and `runClusterCommandClient`, which
+    still return `Either RedisClientError a`.
+  - There is no `auth` here: clients authenticate when they are created.
+
+  ## Unified Error Contract
+
+  All public sequential, standalone, cluster, low-level command, and topology
+  refresh runners return `Either RedisClientError`. Redis error replies are
+  always `Left`, including commands that return `()` and replies decoded as raw
+  `RespData`.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Database.Redis ( RedisClientError (..)
+                        , defaultStandaloneConfig
+                        , runRedis )
+  import qualified Database.Redis as Redis
+
+  setExample :: IO ()
+  setExample = do
+    result <- runRedis defaultStandaloneConfig (Redis.set "key" "value")
+    putStrLn $ classify result
+
+  classify :: Either RedisClientError value -> String
+  classify (Right _) = "success"
+  classify (Left (RedisServerError _)) = "server"
+  classify (Left (RedisProtocolError _)) = "protocol"
+  classify (Left (RedisTransportError _)) = "transport"
+  classify (Left (RedisClusterError _)) = "cluster"
+  classify (Left (RedisLifecycleError _)) = "lifecycle"
+  classify (Left (RedisConversionError _)) = "conversion"
+  ```
+
+  Transport, setup, cleanup, and retry failures retain structured
+  `SomeException` or nested `RedisClientError` causes. Callers can inspect a
+  transport cause using `fromException`; the library does not replace it with
+  `displayException`. Asynchronous exceptions such as thread cancellation are
+  re-thrown and never converted to `Left`.
+
+  A standalone client does not reconnect after its connection fails. Every later
+  command on that client returns a `RedisTransportError` for which
+  `isConnectionLost` is `True`. Create a new client to reconnect; `runRedis`
+  does this per call. `RedisLifecycleError RedisClientClosed` is reserved for a
+  client its owner closed, through `closeStandaloneClient`,
+  `withStandaloneClient` or `runRedis`; `isConnectionLost` is `False` for it. The cluster client instead replaces dead
+  multiplexers itself. See
+  [ADR-0007](../docs/adr/0007-report-standalone-transport-failure-distinctly.md).
+
+  Neither client resubmits a command that may have reached Redis. A command
+  that fails after its bytes may have been written returns `RedisTransportError`
+  even from the cluster client, because Redis may already have run it; repeat it
+  yourself only if running it twice is safe. Only a command that was never sent
+  is retried. See
+  [ADR-0012](../docs/adr/0012-never-resubmit-a-command-with-an-unknown-outcome.md).
+
+  ### Opt-in standalone reconnect
+
+  A long-running application can instead ask its standalone client to replace a
+  dead connection by setting `standaloneReconnect` in `StandaloneConfig`. It is
+  off (`Nothing`) by default. See
+  [ADR-0009](../docs/adr/0009-opt-in-standalone-reconnect.md).
+
+  ```haskell
+  import Database.Redis ( PlainTextClient
+                        , StandaloneConfig (..)
+                        , defaultStandaloneConfig
+                        , defaultStandaloneReconnect )
+
+  reconnectingConfig :: StandaloneConfig PlainTextClient
+  reconnectingConfig =
+    defaultStandaloneConfig
+      { standaloneReconnect = Just defaultStandaloneReconnect }
+  ```
+
+  - The command that saw the failure still returns `RedisTransportError` when
+    it may have been sent; it is never retried, so a write in flight may or may
+    not have run. A command that failed before it was sent is resubmitted once
+    on the new connection.
+  - The next command that finds the connection dead reconnects before it runs.
+    Concurrent callers share that one reconnect, and the dead transport is
+    closed exactly once.
+  - The first attempt is immediate. Later attempts back off exponentially from
+    `reconnectBaseDelay` up to `reconnectMaxDelay`, for at most
+    `reconnectMaxAttempts` attempts per outage. Callers wait while it retries.
+  - `defaultStandaloneReconnect` uses a 100 ms base delay, a 5 s maximum delay
+    and 10 attempts, about 21 seconds of retrying in all.
+  - When the attempts run out, the reconnecting command returns the last
+    connection failure and the client stays dead: later commands return
+    `RedisTransportError` until it is closed.
+  - Cancellation never reconnects, and closing stays terminal: later commands
+    return `RedisLifecycleError RedisClientClosed`.
+
+  This is a breaking replacement for the former mix of thrown runner failures,
+  `Either ClusterError`, and `MonadFail`. Migration consists of matching the
+  runner result:
+
+  ```haskell
+  import Database.Redis
+
+  runAction
+    :: StandaloneClient
+    -> StandaloneCommandClient ByteString
+    -> IO ()
+  runAction client action = do
+    result <- runStandaloneClient client action
+    case result of
+      Left err -> print err
+      Right value -> print value
+  ```
+
+  `ClusterError` and its pattern synonyms were removed in 0.3.0.0; match
+  `RedisClientError` instead. Cluster failures retain these semantics:
+
+  - Keyed `MOVED` and `ASK` replies preserve their existing direct-target routing
+    behavior. Keyless commands return those typed redirects immediately because
+    they have no routing key to apply at the target.
+  - `TRYAGAIN` retries the current keyed or keyless route with saturating
+    exponential backoff.
+  - `CLUSTERDOWN` performs a best-effort bounded topology refresh, then retries
+    the keyed or keyless command from the current topology with the same backoff
+    schedule. Refresh parsing, validation, and connector failures do not replace
+    the Redis error or consume a command attempt; client closure and asynchronous
+    cancellation remain terminal.
+  - `CROSSSLOT` is permanent for the command and returns immediately.
+  - Other server errors such as `ERR`, `WRONGTYPE`, and `NOSCRIPT` return
+    `RedisServerError` with the original server payload.
+
+  `clusterMaxRetries` is the total command-attempt budget, including the initial
+  attempt. Backoff occurs only when another attempt remains, starts at
+  `clusterRetryDelay`, doubles between attempts, and saturates at `maxBound`
+  instead of overflowing. The delay remains interruptible, so asynchronous
+  cancellation is rethrown rather than converted into a cluster error.
 
   ## Custom Configuration
 
   ```haskell
-  import Database.Redis
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Database.Redis ( NodeAddress (..)
+                        , StandaloneConfig (..)
+                        , clusterPlaintextConnector
+                        , runStandaloneClient
+                        , withStandaloneClient )
+  import qualified Database.Redis as Redis
 
   main :: IO ()
   main = do
     let config = StandaloneConfig
           { standaloneNodeAddress     = NodeAddress "redis.example.com" 6379
           , standaloneConnector       = clusterPlaintextConnector
-          , standaloneMultiplexerCount = 4  -- 4 multiplexed connections
+          , standaloneConnectionTimeout = 5 -- seconds to connect
+          , standaloneReconnect       = Nothing  -- see "Opt-in standalone reconnect"
+          , standaloneAuthentication  = Nothing  -- see "Authentication"
           }
-    withStandaloneClient config $ \client ->
-      runStandaloneClient client $ do
-        set "key" "value"
+    result <- withStandaloneClient config $ \client ->
+      runStandaloneClient client (Redis.set "key" "value")
+    print result
   ```
+
+  ## Authentication
+
+  Redis credentials belong to a connection. Standalone and cluster clients
+  multiplex every caller over shared connections and replace connections that
+  die, so they take credentials once, in their config, and authenticate every
+  connection they open before it is used (ADR-0011). Set
+  `standaloneAuthentication` in `StandaloneConfig` or `clusterAuthentication` in
+  `ClusterConfig`; both default to `Nothing`.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import Database.Redis ( ByteString
+                        , Authentication (..)
+                        , ClusterConfig (..)
+                        , NodeAddress (..)
+                        , PoolConfig (..)
+                        , RedisClientError (..)
+                        , StandaloneConfig (..)
+                        , clusterTLSConnector
+                        , defaultStandaloneConfig
+                        , runClusterCommandClient
+                        , runRedis
+                        , withClusterClient )
+  import qualified Database.Redis as Redis
+
+  authenticatedStandaloneExample :: IO (Either RedisClientError (Maybe ByteString))
+  authenticatedStandaloneExample =
+    runRedis config $ Redis.get "key"
+    where
+      config = defaultStandaloneConfig
+        { standaloneAuthentication = Just (ACL "app-user" "secret") }
+
+  authenticatedClusterExample :: IO (Either RedisClientError (Maybe ByteString))
+  authenticatedClusterExample =
+    withClusterClient
+        exampleClusterConfig
+        (clusterTLSConnector "redis.example.net") $ \client ->
+      runClusterCommandClient client $ Redis.get "{example}:key"
+
+  exampleClusterConfig :: ClusterConfig
+  exampleClusterConfig = ClusterConfig
+    { clusterSeedNode = NodeAddress "redis.example.net" 6380
+    , clusterPoolConfig = PoolConfig
+        { maxConnectionsPerNode = 2
+        , connectionTimeout = 5
+        , poolAuthentication = Nothing
+        }
+    , clusterMaxRetries = 3
+    , clusterRetryDelay = 100000
+    , clusterTopologyRefreshInterval = 600
+    , clusterMultiplexerCount = 1
+    , clusterAuthentication = Just (Password "secret")
+    }
+  ```
+
+  `Password password` sends `AUTH password`, which authenticates the
+  default user and remains compatible with legacy password-protected Redis.
+  `ACL username password` sends
+  `HELLO 2 AUTH username password`; the explicit protocol version preserves the
+  library's RESP2 contract and never negotiates RESP3.
+
+  The credentials are applied exactly once to every connection before that
+  connection is exposed: the standalone connection and each connection an
+  opt-in reconnect opens, and every cluster seed, topology-refresh, pooled,
+  keyed multiplexer, MOVED/ASK target, replacement, reconnect, and stored
+  connector connection. A cluster client's `clusterAuthentication` replaces
+  `poolAuthentication` in its `clusterPoolConfig`; `poolAuthentication` is for a
+  `ConnectionPool` created on its own with `createPool`.
+  After a successful
+  authentication the library names itself with `CLIENT SETINFO LIB-NAME` and
+  `LIB-VER`; an error reply to those, as from servers older than Redis 7.2, is
+  ignored. Authentication failure
+  or timeout abortively closes the transport, and
+  `AuthenticationFailed` contains only the endpoint, never the
+  credential or server response. It is classified as a `RedisTransportError`,
+  both at construction and when a reconnect is refused.
+
+  Calling the shared `auth` command through `StandaloneCommandClient` or
+  `ClusterCommandClient` throws `RedisUnsupportedOperation` holding
+  `RuntimeAuthenticationUnsupported`. A runtime `AUTH` on a shared connection
+  would switch the user for every concurrent caller, and the next reconnect would
+  silently drop it.
+
+  `auth` remains meaningful on a sequential `RedisCommandClient`, which owns one
+  physical connection and runs one caller's commands in order. It uses
+  `AUTH password` for an empty or `default` username and
+  `HELLO 2 AUTH username password` for a named ACL user.
+
+  ## Transport Security
+
+  Use a TLS connector whenever credentials must not cross the network in
+  plaintext. Passing a plaintext connector to an authenticated constructor is an
+  explicit caller choice; the library does not silently upgrade transport
+  security.
+
+  TLS certificate verification is enabled by default. For controlled testing
+  only, set `REDIS_CLIENT_TLS_INSECURE=1` to disable verification. The client emits
+  a warning whenever the bypass is active. Unset, empty, `0`, and `false` preserve
+  verification; other values are rejected instead of silently weakening TLS.
+
+  ## Connection Setup Timeouts
+
+  `PoolConfig.connectionTimeout` is a per-attempt wall-clock deadline in seconds.
+  For plaintext connections it covers DNS resolution, socket creation/options,
+  TCP connect, and configured connection authentication. For TLS connections it
+  covers those phases plus certificate store loading, TLS context creation, and
+  the TLS handshake. A timed-out setup throws `ConnectionSetupTimeout`, which
+  records the endpoint and active phase without including credentials.
+
+  Cluster multiplexers and ordinary pooled connections use the same deadline.
+  The cluster client retains that bounded connector for benchmark, fill, flush,
+  and pinned-tunnel connections rather than falling back to the raw connector.
+  Timeout retries are bounded by `clusterMaxRetries`; the total worst-case
+  connection time is the per-attempt deadline multiplied by the retry count, plus
+  configured retry backoff. Timeout retries do not start an additional topology
+  refresh connection.
+
+  Each client decides its setup deadline in one place and applies it exactly
+  once around the connector it is given, with authentication inside the same
+  deadline. Cluster clients and `createPool` use `PoolConfig.connectionTimeout`;
+  standalone clients use `standaloneConnectionTimeout` (5 seconds in
+  `defaultStandaloneConfig`). Pass them an untimed connector such as
+  `clusterPlaintextConnector` or `clusterTLSConnector`: the library does not
+  export a connector that already carries a deadline, so deadlines cannot be
+  nested.
+
+  To open a single connection yourself, use `connectNode`, which applies the same
+  deadline and optional authentication, or the `connectPlaintextWithTimeout` and
+  `connectTLSWithTimeout` helpers:
+
+  ```haskell
+  {-# LANGUAGE DataKinds #-}
+
+  import Database.Redis ( ByteString
+                        , ConnectionStatus (..)
+                        , NodeAddress (..)
+                        , PlainTextClient
+                        , RedisClientError (..)
+                        , StandaloneConfig (..)
+                        , TLSClient
+                        , clusterPlaintextConnector
+                        , connectNode
+                        , connectTLSWithTimeout
+                        , defaultStandaloneConfig
+                        , runStandaloneClient
+                        , withStandaloneClient )
+  import qualified Database.Redis as Redis
+
+  tlsConnection :: IO (TLSClient 'Connected)
+  tlsConnection =
+    connectTLSWithTimeout 5 "redis.example.net" 6380
+
+  plaintextConnection :: IO (PlainTextClient 'Connected)
+  plaintextConnection =
+    connectNode 5 Nothing clusterPlaintextConnector
+      (NodeAddress "redis.example.net" 6379)
+
+  standalonePing :: IO (Either RedisClientError ByteString)
+  standalonePing =
+    withStandaloneClient standaloneConfig $ \client ->
+      runStandaloneClient client Redis.ping
+    where
+      standaloneConfig = defaultStandaloneConfig
+        { standaloneConnectionTimeout = 10 }
+  ```
+
+  The caller-side deadline is independent of asynchronous exception delivery.
+  The supervisor returns at the configured wall-clock boundary, requests worker
+  cancellation, and aborts any registered transport. A platform resolver or TLS
+  FFI call that is genuinely non-interruptible may transiently keep its worker
+  alive until that call returns; no connection returned after expiry is exposed,
+  and any owned socket is closed as soon as it is available.
+
+  The existing 300-second `receive` timeout applies only after a connection has
+  been established. It is independent of `connectionTimeout` and is not part of
+  the setup or retry budget.
 
   ## Documentation
 
@@ -192,20 +1163,24 @@ description: |
 
   MIT — see [LICENSE](LICENSE) for details.
 description-type: markdown
-hash: 1fb48095db137ea27c19a9374a18be840c6b1a241ddff7174810561dcf1d2bf7
+hash: 4d04a5a92710a3ee1583f8dfe7d9e1631b90ee47bd1ed35a0306755b120b1891
 homepage: https://github.com/sspeaks/redis-client
-latest: 0.1.0.1
+latest: 0.3.0.0
 license-name: MIT
 maintainer: sspeaks610@gmail.com
-synopsis: A RESP protocol implementation and multiplexed Redis client library
+synopsis: A RESP2-first multiplexed Redis client library
 test-bench-deps:
+  QuickCheck: '>=2.14 && <2.20'
+  async: '>=2.2 && <2.3'
   attoparsec: '>=0.14 && <0.15'
-  base: '>=4.19 && <4.22'
+  base: '>=4.19 && <4.23'
   bytestring: '>=0.12 && <0.13'
-  containers: '>=0.6 && <0.8'
+  containers: '>=0.6 && <0.9'
+  directory: '>=1.3 && <1.4'
   hask-redis-mux: '>=0'
   hspec: '>=2.11 && <2.12'
+  mtl: '>=2.3 && <2.4'
   stm: '>=2.5 && <2.6'
   text: '>=2.1 && <2.2'
-  time: '>=1.12 && <1.13'
+  time: '>=1.12 && <1.17'
   vector: '>=0.13 && <0.14'
