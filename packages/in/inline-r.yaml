@@ -22,6 +22,7 @@ all-versions:
 - 1.0.1
 - 1.0.2
 - 1.0.3
+- 1.1.0
 author: Mathieu Boespflug, Facundo Dominguez, Alexander Vershilov
 basic-deps:
   aeson: '>=0.6 && <2.4'
@@ -39,14 +40,83 @@ basic-deps:
   reflection: '>=2 && <2.2'
   setenv: '>=0.1.1 && <0.2'
   singletons: '>=2.7 && <4'
+  stm: '>=2.4 && <2.6'
   template-haskell: '>=2.8 && <2.25'
   temporary: '>=1.2 && <1.4'
   text: '>=0.11 && <2.2'
+  time: '>=1.4 && <1.15'
   unix: '>=2.6 && <2.9'
   vector: '>=0.10 && <0.14'
 changelog: |
   # Change Log
 
+  ## 1.1.0 - 2026-12-24
+
+  * Breaking change: `Language.R.GC.automatic` now returns a `ForeignSEXP` and
+    `automaticSome` returns a `SomeForeignSEXP`. Access the underlying `SEXP`
+    through `withForeignSEXP` / `withSomeForeignSEXP`; this keeps automatically
+    managed objects alive for the whole callback.
+  * Breaking change: `[rsafe| .. |]` now returns `SomeForeignSEXP`.
+  * Export `ForeignSEXP`, `foreignSEXP`, `withForeignSEXP` and `drainReleases`
+    from `Foreign.R`.
+  * Fix automatic memory management releasing R objects early, and make GHC
+    finalizers queue releases for the R thread instead of calling
+    `R_ReleaseObject` directly.
+  * Fix escaped vector pointers by replacing `unsafeToPtr` with `withVectorPtr`,
+    and use R's `SET_STRING_ELT` / `SET_VECTOR_ELT` for pointer-element vector
+    writes and copies to honor the GC write barrier.
+  * Fix `removeInputHandler` leaving `R_InputHandlers` pointing at freed memory:
+    it now takes the address of the head pointer, and the event loop reads the
+    head fresh from `R_InputHandlers` instead of using a cached snapshot.
+  * Fix `registerREvents` skipping R input handlers: R does not maintain the
+    `inputHandlerActive` field, so registration now skips handlers without a
+    callback or with a negative fd instead. This restores delivery of R input
+    handler events (for example X11 graphics events) through the GHC event
+    manager.
+  * Fix `parseEval` reading element 0 of an empty expression vector for
+    whitespace, comment-only or empty input. It now checks the vector length and
+    uses `readVector`, returning R's `NULL` when there are no expressions.
+  * Replace `unsafeInlineIO` with `unsafePerformIO` for `hexp`, `typeOf`,
+    vector indexing/conversion helpers and `unsafeWithByteString`, preventing GHC
+    from duplicating effectful R operations such as `R_PreserveObject`.
+  * Guard fallible R API calls (`allocVector`, `mkCharCE`, `mkCharLenCE`,
+    `setAttribute`, `findFun`, `protect`, `readVector`, `writeVector`,
+    `writeString` and `length`) with `R_ToplevelExec`, converting R errors into
+    `RError` exceptions instead of longjmping through Haskell frames. Validate
+    vector lengths, string lengths and vector indices on the Haskell side, and
+    reject `Text` literals containing NUL characters before calling R.
+  * Catch exceptions escaping Haskell callbacks exported to R and turn them into
+    R errors. Generate the R-side wrapper with the callback's real arity so calls
+    with too few or too many arguments are rejected by R instead of reaching a
+    mismatched C callback.
+  * Support Haskell callbacks of arbitrary arity: keep the direct per-arity
+    trampolines for arities up to 12, and use a generic trampoline passing the
+    arguments as an R list for higher arities.
+  * Fix protection-stack leaks when expression evaluation or protected vector
+    construction fails with an exception. Elements are now protected with
+    exception-safe helpers so `unprotect` also runs on error paths.
+  * Reject reinitialization after `finalize` and make R actions fail with a clear
+    `RError` once the interpreter has been finalized. Register R callback
+    finalizers with `onexit = FALSE` so they do not run during `endEmbeddedR`.
+  * Add `Language.R.Matcher.genericList` to map a matcher over all elements of
+    a generic R list without requiring a length bound.
+  * Add matcher helpers to convert atomic R vectors into `Data.Vector.SEXP`
+    vectors (`vector`, `logicalVector`, `intVector`, `realVector`,
+    `complexVector`, `rawVector`).
+  * `Language.R.Matcher.list` now also accepts generic R lists (@VECSXP@) in
+    addition to pairlists.
+  * Add an `NFData` instance for `Data.Vector.SEXP.Vector` and `Logical`.
+  * Document the R main-thread requirement, finalizer release queue and event-loop
+    model in the README, the embedding documentation and the relevant Haddock
+    comments.
+  * Add `withEventLoopBusy` to run a callback in a worker thread while the
+    current R thread pumps R events and executes queued R actions through the
+    supplied executor. This allows ordinary blocking Haskell IO in the callback
+    without blocking R event handling.
+  * Replace runtime element-type dispatch in `writeSEXPElement`,
+    `copySEXPElements` and `moveSEXPElements` with static `VectorElement`
+    instances. Pointer-valued elements use R's setters and no longer go through
+    size/alignment checks on every write; remove the invalid `WeakRef` handling.
 
   ## 1.0.3 - 2026-12-16
 
@@ -156,9 +226,9 @@ description: |-
   For up to date Haddock documentation, please see
   <http://www.stackage.org/package/inline-r>.
 description-type: haddock
-hash: feeed165d0491d7b524e7ff70413dd0f96f8fb439a14ca6c0486430230902bfd
+hash: 9c625103c946f341fcc490cd6b7b3ae04aa910820bea1040f40a57d08a4f3e85
 homepage: https://tweag.github.io/HaskellR
-latest: 1.0.3
+latest: 1.1.0
 license-name: BSD-3-Clause
 maintainer: Mathieu Boespflug <m@tweag.io>
 synopsis: Seamlessly call R from Haskell and vice versa. No FFI required.
@@ -184,5 +254,6 @@ test-bench-deps:
   template-haskell: '>=2.8 && <2.25'
   temporary: '>=1.2 && <1.4'
   text: '>=0.11 && <2.2'
+  time: '>=1.4 && <1.15'
   unix: '>=2.5 && <2.9'
   vector: '>=0.12.3.1 && <0.14'
