@@ -1,0 +1,304 @@
+all-versions:
+- 0.1.0.0
+author: Iustin Pop <iustin@k1024.org>
+basic-deps:
+  base: '>=4.18 && <5'
+  bytestring: '>=0.11 && <0.13'
+  digest: '>=0.0.2.1 && <0.1'
+  text: '>=2.0 && <2.2'
+  time: '>=1.12 && <1.17'
+changelog: |
+  ## Version 0.1.0.0
+
+  *released Fri, 25 Dec 2026*
+
+  Initial version of `zip-writer`:
+
+  * `writeZip` writes a zip as a single-pass stream, from entries made with
+    `entry`. It works in any monad, though lazy ones can keep the data in
+    memory, and depends on no streaming library.
+  * Names that the format forbids, or that are not safe to extract, are refused.
+    `checkName` does the same check before anything is sent.
+  * Files are stored without compression. Zips over 4 GB, or with 65,535 files
+    or more, use ZIP64.
+  * The README has adapters for `conduit`, `streaming`, `pipes` and a plain
+    file handle.
+changelog-type: markdown
+description: |
+  # zip-writer
+
+  A small Haskell library that does one thing: it writes ZIP archives as a
+  single-pass stream, without temporary files.
+
+  It is meant for programs that produce an archive while sending it, such as a web
+  server that offers a selection of pictures as one download. The data is read
+  piece by piece and never kept in memory; only a small record per file is kept
+  until the end.
+
+  [![CI](https://github.com/iustin/zip-writer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/iustin/zip-writer/actions/workflows/ci.yml)
+  [![Codecov](https://img.shields.io/codecov/c/github/iustin/zip-writer)](https://codecov.io/gh/iustin/zip-writer)
+
+  **Status:** under development. There is no release yet, and the interface may
+  still change.
+
+  ## Scope
+
+  - **Streaming:** the archive is written front to back, in one pass.
+  - **No compression:** files are stored as they are. This suits data that is
+    already compressed, such as JPEGs.
+  - **Large archives:** archives over 4 GB, or with 65,535 files or more, use the
+    ZIP64 extension.
+  - **No streaming library:** the library depends on none, and is meant to work
+    with any of them through an adapter of a line or two.
+
+  ### What it leaves out
+
+  - **Reading and encryption:** these stay out for good. Use
+    [`zip`](https://hackage.haskell.org/package/zip) or
+    [`zip-archive`](https://hackage.haskell.org/package/zip-archive) to read
+    archives.
+  - **Compression:** not in the first version. It may be added later.
+  - **Single files of 4 GB or more:** these are refused with an error. Support may
+    be added later.
+  - **Repairing names:** a name that the format forbids, or that is not safe to
+    extract, such as `../a`, is refused with an error. Names are checked only when
+    their turn comes; use `checkName` to do it before anything is sent. The caller
+    has to avoid duplicates.
+
+  ### A limit of the format
+
+  A file's checksum and size are known only after it has been sent, so they are
+  written after its data. Programs that open a saved archive don't mind, because
+  they start from the directory at its end. Some programs that read an archive
+  from front to back refuse it, such as Java's `ZipInputStream`.
+
+  ## Examples
+
+  `writeZip` needs two things from outside: a function that sends a piece of the
+  zip, and, for each `entry`, one that gets the next piece of its data.
+
+  ### A plain file handle
+
+  The writer may stop in the middle of a file, for example when a browser
+  disconnects. It can't close that file itself, because it doesn't know what the
+  entry has opened, so this example leaves it to `ResourceT`:
+
+  ```haskell
+  -- | A file that is opened when its turn comes. ResourceT closes it if the
+  -- writer stops early.
+  fileEntry :: MonadResource m => Text -> LocalTime -> FilePath -> Entry m
+  fileEntry name time path = entry name time next Nothing
+    where
+      next opened = do
+        (key, handle) <- maybe (allocate (openBinaryFile path ReadMode) hClose) return opened
+        piece <- liftIO (BS.hGetSome handle 32768)
+        if BS.null piece
+          then Nothing <$ release key
+          else return (Just (piece, Just (key, handle)))
+
+  -- | Writes some files into a zip.
+  saveZip :: FilePath -> [(Text, LocalTime, FilePath)] -> IO ()
+  saveZip path files =
+    withBinaryFile path WriteMode $ \handle -> do
+      result <- runResourceT $
+        writeZip (liftIO . BS.hPut handle) [fileEntry name time file | (name, time, file) <- files]
+      either throwM return result
+  ```
+
+  ### Streaming libraries
+
+  Most of them already have both functions, so an adapter is only a few lines. It
+  is too small for a package of its own; copy the one you need.
+
+  | Library                | Sending the zip      | Reading a file                             |
+  | ---------------------- | -------------------- | ------------------------------------------ |
+  | `conduit`              | `yield`              | `unconsM`                                  |
+  | `streaming`            | `yield`              | `unconsChunk`, from `streaming-bytestring` |
+  | `streaming-bytestring` | `chunk`              | `unconsChunk`                              |
+  | `pipes`                | `yield`              | `next`                                     |
+  | `io-streams`           | `yield`              | a plain file handle                        |
+  | WAI, without a library | its sending function | a plain file handle                        |
+
+  These examples are compiled and run by the tests, and
+  [`test/ReadmeExamples.hs`](test/ReadmeExamples.hs) has the imports they need. For
+  [`conduit`](https://hackage.haskell.org/package/conduit), with `C` for
+  `Data.Conduit`, `unconsM` from `Data.Conduit.List`, and `sourceFile` from
+  `Data.Conduit.Combinators`:
+
+  ```haskell
+  conduitEntry :: MonadResource m => Text -> LocalTime -> FilePath -> Entry (ConduitT i o m)
+  conduitEntry name time path =
+    entry name time (lift . unconsM) (sealConduitT (sourceFile path))
+
+  -- | The zip as a conduit; errors become exceptions.
+  zipConduit :: MonadThrow m => [Entry (ConduitT i ByteString m)] -> ConduitT i ByteString m ()
+  zipConduit = writeZip C.yield >=> either throwM return
+  ```
+
+  For [`streaming`](https://hackage.haskell.org/package/streaming), with `S` for
+  `Streaming.Prelude` and `Q` for `Streaming.ByteString`:
+
+  ```haskell
+  streamingEntry :: MonadResource m => Text -> LocalTime -> FilePath -> Entry (S.Stream (S.Of o) m)
+  streamingEntry name time path =
+    entry name time (lift . fmap (either (const Nothing) Just) . Q.unconsChunk) (Q.readFile path)
+
+  -- | The zip as a stream; errors become exceptions.
+  zipStream
+    :: MonadThrow m
+    => [Entry (S.Stream (S.Of ByteString) m)] -> S.Stream (S.Of ByteString) m ()
+  zipStream = writeZip S.yield >=> either (lift . throwM) return
+  ```
+
+  For [`pipes`](https://hackage.haskell.org/package/pipes), with `P` for `Pipes`,
+  `PB` for `Pipes.ByteString`, and `PS` for `Pipes.Safe` and `Pipes.Safe.Prelude`:
+
+  ```haskell
+  pipesEntry :: PS.MonadSafe m => Text -> LocalTime -> FilePath -> Entry (P.Producer o m)
+  pipesEntry name time path =
+    entry name time (lift . fmap (either (const Nothing) Just) . P.next)
+      (PS.withBinaryFile path ReadMode PB.fromHandle)
+
+  -- | The zip as a producer; errors become exceptions.
+  zipProducer :: MonadThrow m => [Entry (P.Producer ByteString m)] -> P.Producer ByteString m ()
+  zipProducer = writeZip P.yield >=> either throwM return
+  ```
+
+  ### Errors
+
+  `writeZip` returns its own errors as a `ZipError`, and an exception while reading
+  an entry passes through. In both cases a part of the zip has already been sent,
+  but it lacks the directory at its end.
+
+  Most programs refuse such a zip, but don't rely on that. If the last complete
+  file is itself a zip, such as a `.docx` or a `.jar`, some programs find the
+  directory of that one, and show its files without an error. So signal the failure
+  too: an HTTP server, for example, has to abort the response instead of ending it.
+
+  ## Why another zip library
+
+  I needed to send a selection of pictures from a web server as one zip, without a
+  temporary file. Of the Haskell packages I looked at, only
+  [`zip-stream`](https://hackage.haskell.org/package/zip-stream) can do that:
+  [`zip`](https://hackage.haskell.org/package/zip) writes to a file, and
+  [`zip-archive`](https://hackage.haskell.org/package/zip-archive) builds the
+  archive in memory.
+
+  `zip-stream` works, and it does more: it also compresses, and reads zips. Use it
+  if you need either, or single files of 4 GB or more. `zip-writer` is for the
+  narrower case, and differs in these points (compared with `zip-stream` 0.2.2.0):
+
+  - **Tests:** the exact bytes of every record are tested, and zips are read back
+    with another package. The only test in `zip-stream` is about memory use.
+  - **Dates:** a time outside 1980 to 2107 becomes the nearest valid one. In
+    `zip-stream`, a file from 1970 gets the year 2098.
+  - **Dependencies:** it needs no streaming library, while `zip-stream` is built on
+    `conduit`.
+  - **Releases:** the last release of `zip-stream` is from November 2022. Together
+    with the minimal test coverage, that did not make me confident enough to
+    depend on it. This is a subjective assessment, of course.
+
+  My goal with this library is simply to have something that works well for my use
+  case, has high test coverage, and stays up to date with new GHC versions, tested
+  automatically with GitHub Actions.
+
+  ## AI involvement
+
+  Practically all the code in this repository is written by AI. The API design
+  direction came from me, the technical (zip file) design from Claude, and the
+  final design was reviewed by Gemini.
+
+  The implementation is always reviewed by a different model family (Claude vs.
+  Gemini, not Claude Opus vs. Claude Fable). Once the core was done, two
+  higher-tier models, one from Claude and one from Gemini, also reviewed it. I
+  have reviewed the core of the algorithm, but not the exact zip encoding details.
+  The extensive tests, and cross-checking with other zip tools, are there to catch
+  mistakes in the zip encoding.
+
+  Whether delegating the whole implementation to AI is a good idea or not is left
+  for the reader to decide.
+
+  ## Building and testing
+
+  ```sh
+  cabal build all --enable-tests
+  cabal test all --enable-tests --test-show-details=direct
+  cabal haddock all
+  ```
+
+  The tests can also open zips with `unzip`, 7-Zip, `bsdtar` and Python, if these
+  are installed. The second command needs over 4 GB for temporary files:
+
+  ```sh
+  make test-external
+  make test-external-large
+  ```
+
+  Zips written by the library, including one over 4 GB, were also opened by hand
+  with Finder on macOS and with Explorer on Windows 11. To write two such zips, use
+  `make sample-zips DIR=directory`.
+
+  The checksum comes from the [`digest`](https://hackage.haskell.org/package/digest)
+  package, which needs the zlib C library and its headers (`zlib1g-dev` on Debian
+  and Ubuntu).
+
+  `digest` looks for zlib with `pkg-config`. Cabal does without that program if it
+  is missing, but Stack needs this in `stack.yaml`:
+
+  ```yaml
+  flags:
+    digest:
+      pkg-config: false
+  ```
+
+  The tests read zips back with the `zip` package. With Stack, that needs the bzip2
+  library and its headers, unless you add `--flag zip:disable-bzip2` to
+  `stack test`. For Cabal, `cabal.project` does the same.
+
+  ## Releasing
+
+  1. Update `version:` and the `source-repository this` tag in
+     `zip-writer.cabal`, and rename the `## Unreleased changes` section
+     in `CHANGES.md` to `## Version X.Y.Z.W`. Commit these changes.
+  2. Run `make release-tag`. It runs `make check-release` (verifying that the
+     version, tag, and changelog agree, no `Unreleased` section remains, and
+     `cabal check` passes), then creates the signed tag `vX.Y.Z.W`. You can run
+     `make hackage-dist` first to inspect the exact source and documentation
+     tarballs the workflow uploads.
+  3. Push the tag. The release workflow runs `make check-tag`, builds and uploads
+     a Hackage candidate, and opens a draft GitHub release using the matching
+     `CHANGES.md` section (`make release-notes`) as its notes.
+  4. Review and publish the Hackage candidate, then publish the GitHub draft.
+
+  ## License
+
+  BSD-3-Clause. See [LICENSE](LICENSE).
+description-type: markdown
+hash: 431864446ed264d43e0a30ea9b04bffeaabbcfd89965af5f3c94459f0ad25897
+homepage: https://github.com/iustin/zip-writer
+latest: 0.1.0.0
+license-name: BSD-3-Clause
+maintainer: Iustin Pop <iustin@k1024.org>
+synopsis: Write ZIP archives as a single-pass stream without temporary files
+test-bench-deps:
+  QuickCheck: '>=2.14'
+  base: '>=4.18 && <5'
+  bytestring: '>=0.11'
+  conduit: '>=1.3.3'
+  containers: '>=0.6'
+  directory: '>=1.3'
+  exceptions: '>=0.10'
+  pipes: '>=4.3'
+  pipes-bytestring: '>=2.1'
+  pipes-safe: '>=2.3'
+  resourcet: '>=1.2'
+  streaming: '>=0.2'
+  streaming-bytestring: '>=0.2'
+  tasty: '>=1.4'
+  tasty-hunit: '>=0.10'
+  tasty-quickcheck: '>=0.10'
+  text: '>=2.0'
+  time: '>=1.12'
+  transformers: '>=0.5'
+  zip: '>=2.0'
+  zip-writer: '>=0'
