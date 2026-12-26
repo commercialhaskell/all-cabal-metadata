@@ -5,6 +5,7 @@ all-versions:
 - 0.2.0.1
 - 0.2.0.2
 - 0.2.0.3
+- 0.2.0.4
 author: Lorenzo
 basic-deps:
   base: '>=4.18 && <5'
@@ -18,6 +19,22 @@ basic-deps:
   unix: '>=2.8 && <2.9'
 changelog: |
   # Changelog
+
+  ## 0.2.0.4
+
+  * `Text.XML.Fast.Stream` is faster: in 64 KB chunks it now takes about 1.1
+    times as long as SAX when every string is read, down from 1.3 to 1.4. The
+    content loop goes straight from one piece of markup to the next, and a
+    new chunk is no longer copied to join it to what the last one left over.
+  * `foldHandle` takes about half the time: the function runs in the parser
+    as it reaches each event, instead of on a list of the events of a chunk.
+  * `Text.XML.Fast.SAX.IO.fold` is about three times as fast, as fast as the
+    pure fold: the parser was not specialised to the callbacks.
+  * A stream reports the events of an entity that come before an error later
+    in the same run of text, as `Text.XML.Fast.SAX.IO` does.
+  * The text of an entity in `optExtraEntities` must be valid UTF-8 where a
+    document uses it: otherwise parsing fails. Before, the compact DOM made
+    an invalid `Text` from it, and reading that could go out of bounds.
 
   ## 0.2.0.3
 
@@ -241,9 +258,13 @@ description: |
       store order = print (attr "id" order)  -- one <order> element, with everything inside it
   ```
 
-  On a 6.7 GB file of 40 million records, the heap stayed under 50 KB with each of these. The
-  pure SAX fold took 19 s, `SAXIO.fold` 22 s, and `forEachElement` (building each record as an
-  `Element`) 31 s.
+  On a 6.6 GB file of 40 million records, with the heap under 50 KB each time:
+
+  | | time |
+  |---|---|
+  | `SAX.fold` | 9.6 s |
+  | `SAXIO.fold` | 9.3 s |
+  | `SAXIO.forEachElement` (each record as an `Element`) | 11 s |
 
   * Callbacks run during the parse, so they may already have run for the start of a document
     that turns out to be malformed later. Throw an exception from a callback to stop early.
@@ -310,14 +331,39 @@ description: |
 
   ### Stream numbers and caveats
 
-  * On the 6.7 GB file above, read as a stream, memory stayed under 15 MB (heap under 700 KB)
-    in each case. `foldLazy` over a lazily read file took 23 s for every event, and 18 s
-    selecting the 40 million records as `Element`s. `foldHandle` (callbacks in IO) took 28 s.
-  * On the benchmark documents below, streaming in 64 KB chunks takes 1.4 to 1.7 times as long
-    as SAX over the whole input: for a file on disk, `mapFile` with SAX is faster.
-  * Through the adapters, on a 97 MB file of 600,000 records: every event took 265 ms with
-    `foldLazy`, 331 ms through streamly and 381 ms through conduit. Selecting the records took
-    about 230 ms with either.
+  On the 6.6 GB file above, read as a stream, with memory under 15 MB (heap under 130 KB) each
+  time:
+
+  | | time |
+  |---|---|
+  | `foldLazy` over a lazily read file | 9.6 s |
+  | `foldLazy`, each record as an `Element` | 11 s |
+  | `foldHandle` (callbacks in IO) | 9.5 s |
+
+  Time relative to SAX over the whole input, on the [benchmark](#performance) documents, streaming
+  in 64 KB chunks with `foldLazy`:
+
+  | document | every string read | only elements counted |
+  |---|---|---|
+  | records | 1.1x | 1.1x |
+  | prose | 1.1x | 1.4x |
+  | deeply nested | 0.8x | 0.8x |
+
+  SAX is further ahead on prose when the text is ignored: it then skips joining the pieces of
+  text around references, which a stream always does.
+
+  In absolute terms, with the adapters too, on a 91 MB file of 600,000 records:
+
+  | | every event | records as `Element`s |
+  |---|---|---|
+  | `foldLazy` | 131 ms | 157 ms |
+  | `foldHandle` (callbacks in IO) | 132 ms | |
+  | streamly | 193 ms | 169 ms |
+  | conduit | 234 ms | 172 ms |
+  | SAX, whole input | 140 ms | |
+
+  Caveats:
+
   * Events are reported before the rest of the document is checked, and their strings share
     the input's buffers: the first two huge-file caveats apply.
   * A malformed piece of markup near the end of the input received so far is reported once
@@ -326,7 +372,8 @@ description: |
     check the encoding of the whole input first, while the stream reports whichever problem
     comes first. On the W3C test files, mutated, both reject the same inputs, and 99.5% of the
     errors are identical.
-  * The entity expansion limit grows with the input read so far, not with the whole input.
+  * The entity expansion limit grows with the input read so far, not with the whole input. The
+    adapters' `events` reads each chunk in pieces of 16 KB.
   * A UTF-16 or ISO-8859-1 stream is transcoded chunk by chunk, so it needs no more memory than
     UTF-8.
 
@@ -427,9 +474,9 @@ description: |
 
   BSD-3-Clause
 description-type: markdown
-hash: eb051aeebdd69aad373f27f74d5b5f01f823a7dfa8d93284adb58581d56cce00
+hash: 30731ba7be3e0ddb83677e7a596c50943aa73e391735e15818de16843cb5cd6f
 homepage: https://github.com/lorenzo/fast-xml
-latest: 0.2.0.3
+latest: 0.2.0.4
 license-name: BSD-3-Clause
 maintainer: Lorenzo
 synopsis: A fast, complete, well-formedness-checking XML 1.0 parser built on flatparse
