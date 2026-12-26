@@ -29,27 +29,50 @@ all-versions:
 - 1.0.0.0
 - 1.1.0.0
 - 1.2.0.0
+- 1.3.0.0
 author: Marcin Szamotulski
 basic-deps:
-  base: '>=4.12 && <4.23'
+  base: '>=4.18 && <4.23'
   bytestring: '>=0.10 && <0.13'
   containers: '>=0.6.0.1 && <0.9'
   deepseq: '>=1.4 && <1.6'
   directory: '>=1.3 && <1.4'
-  filepath: '>=1.4 && <1.6'
-  ghc: '>=8.4 && <10'
-  ghc-tags-core: '>=1.2.0.0 && <1.3'
-  ghc-tags-pipes: ^>=0.2.0.1
+  filepath: '>=1.4.100.1 && <1.6'
+  ghc: '>=9.6 && <10'
+  ghc-tags-core: '>=1.3.0.0 && <1.4'
+  ghc-tags-pipes: ^>=0.3.0.0
   ghc-tags-plugin: '>=0'
   lukko: ^>=0.1
-  mtl: '>=2.2 && <2.4'
   optparse-applicative: '>=0.15.1 && <0.20'
   pipes: ^>=4.3
   pipes-bytestring: ^>=2.1
-  pipes-safe: ^>=2.3
   text: '>=1.2 && <2.2'
 changelog: |
   # Revision history for ghctags
+
+  ## 1.3.0.0 -- 2026-12-26
+
+  - Keep paths which are not valid UTF-8 when updating a tags file, except on
+    Windows. They were converted from Latin-1 to UTF-8, so these tags pointed to
+    files which don't exist, and `--prune` removed them.
+  - Make `--stream` more than ten times faster for large tags files: most lines are
+    copied without parsing them. It was slower than updating them without it, now
+    it's much faster and still needs much less memory.
+  - Drop support for GHC older than 9.6.
+  - Fix GHC panics caused by paths which are not plain ASCII: with GHC running in
+    the C locale, with a tags file outside of the current directory, or if a path
+    is not valid UTF-8.
+
+  ## 1.2.1.0 -- 2026-12-25
+
+  - Tag the fields of record pattern synonyms as record fields, e.g. `x` and `y`
+    of `pattern P {x, y} = (x, y)`.
+  - Recognise more exported names: pattern synonyms and their fields which are
+    bundled with a type, e.g. `module M (T (.., P, x))`, and names qualified by the
+    name of the module, e.g. `module M (M.lookup)`. Their tags had a `file:`
+    field, and `--exported-only` skipped them.
+  - Don't tag default signatures, e.g. `default m :: Show a => a -> String`. They
+    were tagged as a second declaration of the class member.
 
   ## 1.2.0.0 -- 2026-12-24
 
@@ -313,12 +336,13 @@ description: |
   ----------------
 
   ```
-  Usage: <program> [-e|--etags] [--stream] [--debug] [--qualified] [--exported-only] [--no-locals] [-p|--pattern-matches] [-D|--derived-instances] [-P|--prune] [-F|--no-filter] [file_path]
+  Usage: <program> [-e|--etags] [-s|--stream] [--debug] [--qualified] [--exported-only] [--no-locals] [-p|--pattern-matches] [-D|--derived-instances] [-P|--prune] [-F|--no-filter] [file_path]
     write tags from ghc abstract syntax tree
 
   Available options:
     -e,--etags               produce emacs etags file
-    --stream                 stream existing tags (ctags only)
+    -s,--stream              copy most of the existing tags without parsing them:
+                             much faster for large tags files (ctags only)
     file_path                tags file relative to cabal.project or stack.yaml:
                              default tags or TAGS (with --etags)
     --debug                  tag counts, file sizes, and update timings
@@ -520,10 +544,12 @@ description: |
   Reports include the module, tags path, output mode, and whether the update came
   from parsing or a Template Haskell declaration splice. Streaming ctags measures
   each stage as records flow through it, excluding upstream work from downstream
-  phase times. It does not load the existing file into memory for timing.
+  phase times. It does not load the existing file into memory for timing. It
+  copies most records without parsing them and parses the others while merging, so
+  `parse` is zero.
 
   Debug mode forces lazy results within their measured phase and adds measurement
-  overhead, especially when streaming. The phase times need not sum to `total`.
+  overhead. The phase times need not sum to `total`.
   With debug disabled, timing does not read the clock or force additional results.
 
   ## ● Emacs support
@@ -795,10 +821,14 @@ description: |
     affected modules with `-fforce-recomp` to regenerate them; an incremental
     build may skip those modules.
 
-  - If you are working on a larger project, it might be better to not collect all
-    tags in a single `tags` file, since at every compilation step one will need
-    to parse a large `tags` file.  Working with tag files of size 10000 tags (or
-    ~1.5MB) is ok - though this will depend on the hardware.
+  - If you are working on a larger project, use `--stream` (ctags only): it copies
+    most of the existing tags without parsing them.  With 46,000 tags, updating the
+    tags file takes about 0.03s per module instead of 0.4s, and it needs much less
+    memory.  If the header of the tags file doesn't say that it's sorted, the first
+    update still parses the whole file, and sorts it.
+
+    Otherwise the whole file is parsed for every module, so it might be better not
+    to collect all tags in a single file.
 
   - If you're working on a project that is using `safe-haskell`, you will likely
     need to pass
@@ -817,30 +847,30 @@ description: |
 
   This plugin only reads & writes to `tags` file (and updates a shared mutable
   state) as of `IO`, and does not
-  [modify/](https://github.com/coot/ghc-tags-plugin/blob/master/src/Plugin/GhcTags.hs#L95)
+  [modify](https://github.com/coot/ghc-tags-plugin/blob/master/ghc-tags-plugin/lib/Plugin/GhcTags.hs)
   the syntax tree.
 
   ● ghc-tags - standalone program
   -------------------------------
 
   [`ghc-tags-fork`] is a fork of [`ghc-tags-hackage`]. Both provide a standalone
-  `ghc-tags` command.  Unlike the `hackage` version [ghc-tags-fork] is using the
+  `ghc-tags` command.  Unlike the `hackage` version [`ghc-tags-fork`] is using the
   latest [`ghc-tags-core`] version.
 
   [ghc-issue-20417]: https://gitlab.haskell.org/ghc/ghc/-/issues/20417
   [`ghc-tags-fork`]: https://github.com/coot/ghc-tags
   [`ghc-tags-hackage`]: https://hackage.haskell.org/package/ghc-tags
-  [`ghc-tags-core`]: https//hackage.haskell.org/package/ghc-tags-core
+  [`ghc-tags-core`]: https://hackage.haskell.org/package/ghc-tags-core
   [`program-options`]: https://cabal.readthedocs.io/en/stable/cabal-project-description-file.html#program-options
 description-type: markdown
-hash: c8238e244571782415036b650c5e1ad175d3cedf08b48d7460c9495d5c5c2c32
+hash: 9ec3d1a44bbe9460030601b7d51117f70d79a51364d0fb14f6c545eca55c637b
 homepage: https://github.com/coot/ghc-tags-plugin#readme
-latest: 1.2.0.0
+latest: 1.3.0.0
 license-name: MPL-2.0
 maintainer: coot@coot.me
 synopsis: A compiler plugin which generates tags file from GHC parsed syntax tree.
 test-bench-deps:
-  base: '>=4.12 && <4.23'
+  base: '>=4.18 && <4.23'
   bytestring: '>=0'
   containers: '>=0'
   deepseq: '>=0'
