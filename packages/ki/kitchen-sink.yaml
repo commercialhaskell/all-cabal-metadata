@@ -2,10 +2,11 @@ all-versions:
 - 0.1.0.0
 - 0.2.0.0
 - 0.3.0.0
+- 0.4.0.0
 author: Lucas DiCioccio
 basic-deps:
-  acme-not-a-joke: '>=0.2.0 && <0.4'
-  acme-not-a-joke-wai: '>=0.1.0 && <0.2'
+  acme-not-a-joke: '>=0.3 && <0.4'
+  acme-not-a-joke-wai: '>=0.1.0.1 && <0.2'
   acme-not-a-joke-warp: '>=0.1.0 && <0.2'
   aeson: '>=2.3.2 && <2.4'
   async: '>=2.2.6 && <2.3'
@@ -60,6 +61,90 @@ basic-deps:
   warp-tls: '>=3.4.13 && <3.5'
   xml-conduit: '>=1.10.1 && <1.11'
 changelog: |
+  # 0.4.0.0
+
+  A major version per the PVP: exposed records gain fields (`AcmeOptions`,
+  `ForwardAuthConfig`, `Serve.Args`, `MetaData`, `SiteInfo`), so code that builds
+  them with the library must be adapted. Command lines, `kitchen-sink.json` files
+  and multisite configurations written for 0.3.0.0 work unchanged.
+
+  ## Added
+
+  - ACME HTTP-01 challenges alongside TLS-ALPN-01: `serve` and `multisite` take
+    `--acmeChallenge tls-alpn-01|http-01` (default `tls-alpn-01`, so existing
+    deployments are unchanged). With `http-01` the HTTP server answers
+    `/.well-known/acme-challenge/<token>` before forward-auth, the refresh hook
+    and site routing, and the HTTP port defaults to 80. `AcmeOptions` gains a
+    `challengeType` field; `KitchenSink.Engine.Acme` exports `AcmeChallenge`,
+    `parseAcmeChallenge`, `acmeChallengeName`, `acmeChallenge` and
+    `acmeHttp01Middleware`. Tried on Let's Encrypt's staging server only: a
+    first certificate and one forced renewal, served without a restart. When a
+    challenge is refused, the log does not give the ACME server's reason.
+  - Forward-auth path exemptions: `serve --forwardAuthExempt <prefix>`
+    (repeatable, needs `--forwardAuthUrl`) and an optional `exemptPrefixes`
+    list in a multisite site's `forwardAuth` object. A request under an exempt
+    prefix skips the auth call (the copied response headers are still dropped
+    from it, so they cannot be forged). Prefixes match the decoded path at
+    segment boundaries (`/api/oauth2/` never exempts `/api/oauth2evil`); a path
+    with a `.`/`..` segment or an encoded slash or backslash is never exempt;
+    `/` is refused at startup. `ForwardAuthConfig` gains an `exemptPrefixes`
+    field; `KitchenSink.Engine.ForwardAuth` exports `parseExemptPrefix` and
+    `isExempt`. Existing configurations load unchanged.
+  - Docs: a "Google Workspace via oauth2-proxy" recipe on the forward
+    authentication page (oauth2-proxy with `--proxy-prefix=/api/oauth2`,
+    proxied and exempted on the protected host).
+  - `deploy/podman/`: a podman image bundling `kitchen-sink` and a pinned
+    oauth2-proxy, configured from environment variables and secret files, that
+    clones a (private) GitHub site at start and serves it with `serve` behind
+    forward-auth and ACME (TLS-ALPN-01) certificates; a quadlet and a `podman
+    run` example, `scripts/podman-smoke-test.sh`, and a "team site in a podman
+    container" docs page. Built locally, not published.
+  - A refresh hook for `serve`: `--refreshCommand <shell command>` with
+    `--refreshTokenFile` and/or `--refreshGithubSecretFile` (optionally
+    `--refreshPath`, default `/_kitchen-sink/refresh`, `--refreshGitRef`,
+    `--refreshDebounce`). A `POST` there authorized by a bearer token, or a
+    GitHub webhook delivery signed with the secret (`X-Hub-Signature-256`; only a
+    `push` to the watched ref, by default the repository's default branch,
+    triggers), runs the command in the background, debounced and never
+    overlapping. It is answered before forward-auth. The podman image turns it
+    on with `ks-site-sync` when `ks-github-webhook-secret` or `ks-refresh-token`
+    is mounted, so a push to the site's repository refreshes the served site.
+    New module `KitchenSink.Engine.RefreshHook`; `Serve.Args` gains a
+    `refreshHook` field.
+  - Site-level structured data, from three optional `kitchen-sink.json` keys
+    (a site without them builds exactly as before):
+    - `canonicalRoot: true` makes the site index canonically the site root:
+      its `<link rel="canonical">`, `og:url`, JSON-LD `url` and sitemap entry
+      say `<publishURL><basePath>/` instead of `.../index.html`;
+    - `publisher` (`url`, `logo`, `legalName`, `email`, `sameAs`, all
+      optional) completes the JSON-LD `publisher` of every page, which so far
+      only had the site title as its `name`; `url` defaults to the site root,
+      a root-relative `logo` is made absolute; the index page also gets an
+      `Organization` node with the `sameAs` links;
+    - `websiteNode: true` adds a `WebSite` node (`name`, `url`) to the index
+      page's JSON-LD, which becomes an `@graph`.
+    `MetaData` gains a `seoSpec` field and `SiteInfo` the three keys;
+    `KitchenSink.Layout.Blog.Metadata` exports `SeoSpec`, `PublisherSpec` and
+    their helpers.
+
+  ## Changed
+
+  - Requires acme-not-a-joke 0.3 (`>= 0.3 && < 0.4`), as a safeguard: an
+    ordinary install normally picks 0.3.0.0 already, but 0.2.0.0 was still
+    allowed, and an order on Let's Encrypt staging failed with it (`could not
+    read authorization`). The likely, not proven, cause is that 0.2 cannot read
+    an authorization offering a challenge without a token (`dns-persist-01`),
+    which 0.3 skips. The only breaking change of 0.3 (an optional
+    `Directory.meta`) does not touch kitchen-sink.
+  - Requires acme-not-a-joke-wai 0.1.0.1 (`>= 0.1.0.1 && < 0.2`): the TLS-ALPN-01
+    handler of 0.1.0.0 lacks the `Authorizing` case and crashes before any
+    certificate is issued, so with it the default `--acmeChallenge tls-alpn-01`
+    cannot get a certificate. acme-not-a-joke-warp stays `< 0.2`.
+  - The Hackage metadata revisions of prodapi-core 0.1.0.0, prodapi-web 0.1.0.0
+    and prodapi-proxy 0.2.0.0 now admit aeson 2.3 and tls 2.6, so
+    `hs/cabal.project` (and a downstream project) no longer needs any
+    `allow-newer`.
+
   # 0.3.0.0
 
   A major version per the PVP: the library moves to new major versions of
@@ -250,9 +335,9 @@ description: |
 
   BSD-3-Clause. See `LICENSE`.
 description-type: markdown
-hash: 8136b3f57105d29573c4bd4481a3682ef0de078682ebccaa7c87e5d6b799783d
+hash: bc800361e8295259dcb3d4039e78bb7f889480ea7926b3489737affd461024c8
 homepage: https://kitchensink-tech.github.io/
-latest: 0.3.0.0
+latest: 0.4.0.0
 license-name: BSD-3-Clause
 maintainer: lucas@dicioccio.fr
 synopsis: Static-site generator, dev server and API gateway
