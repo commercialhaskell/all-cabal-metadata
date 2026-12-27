@@ -47,24 +47,175 @@ all-versions:
 - 9.8.1
 - 9.8.2
 - 9.8.3
+- 10.0.0
 author: |-
   Megaparsec contributors,
   Paolo Martini <paolo@nemail.it>,
   Daan Leijen <daan@microsoft.com>
 basic-deps:
-  array: '>=0.5.3 && <0.6'
+  array: '>=0.5.5 && <0.6'
   base: '>=4.18 && <5'
-  bytestring: '>=0.2 && <0.13'
-  case-insensitive: '>=1.2 && <1.3'
-  containers: '>=0.5 && <0.9'
-  deepseq: '>=1.3 && <1.6'
-  mtl: '>=2.2.2 && <3'
-  parser-combinators: '>=1.0 && <2'
+  bytestring: '>=0.11.4 && <0.13'
+  containers: '>=0.6.7 && <0.9'
+  deepseq: '>=1.4.8 && <1.6'
+  ghc-prim: '>=0.10 && <0.14'
+  mtl: '>=2.3.1 && <3'
+  parser-combinators: '>=1.2 && <2'
   scientific: '>=0.3.7 && <0.4'
-  text: '>=0.2 && <2.2'
-  transformers: '>=0.4 && <0.7'
+  text: '>=2.0.2 && <2.2'
+  transformers: '>=0.6.1 && <0.7'
 changelog: |
   *Megaparsec follows [SemVer](https://semver.org/).*
+
+  ## Megaparsec 10.0.0
+
+  ### Indentation-sensitive parsing
+
+  * Added `Text.Megaparsec.Layout` for parsing with the offside rule.
+    `PosState` has a new field, `pstateLayout`. [PR 643], [PR 649].
+  * Removed `indentLevel`, `incorrectIndent`, `indentGuard`, `nonIndented`,
+    `IndentOpt`, `indentBlock`, and `lineFold` from
+    `Text.Megaparsec.Char.Lexer`; use `Text.Megaparsec.Layout` instead. On the
+    same input, the indentation program benchmark allocates 60% less and
+    retires 49% fewer instructions. [PR 643].
+  * A misplaced token is reported with the new expected item `Indentation`,
+    which wraps the new `ErrorIndentation` type (its constructors are
+    `IndentationGreaterThan` and `IndentationEqualTo`), and replaces the
+    `ErrorIndentation` constructor of `ErrorFancy`. Expected indentations are
+    rendered as one item, as in “indentation equal to 1, 5, or at least 9”.
+    Added `eindentGT` and `eindentEQ` to `Text.Megaparsec.Error.Builder`. [PR
+    643], [PR 648], [PR 649].
+
+  ### Custom token streams
+
+  * Added `Text.Megaparsec.TokenStream` for streams of tokens from an external
+    lexer such as Alex. [Issue 608], [PR 644].
+  * A stream whose chunks are lists of tokens now only needs to define
+    `take1_`. [PR 644].
+  * Added `reachOffsetEnd` to `TraversableStream` and `getEndPos`, which allow
+    us to determine where the input before an offset ends, so that
+    `getSourcePos` and `getEndPos` around a parser give its span. [PR 644].
+  * `errorBundlePretty` underlines unexpected tokens and fancy errors up to
+    where their last token ends. `tokensLength` is removed from
+    `VisualStream`, and `errorComponentLen` counts tokens instead of columns,
+    which for streams of characters matters only over tabs and wide or
+    zero-width characters. [PR 644], [PR 658].
+
+  ### Streams
+
+  * The methods of `Stream` and `VisualStream` that took a `Proxy`, and
+    `showErrorItem`, no longer do; pass the stream type as a type application,
+    as in `chunkLength @s ts`. [PR 639].
+  * Added `VisualStream` and `TraversableStream` instances for `Seq Char`. [PR
+    630].
+  * Removed `ShareInput` and `NoShareInput`. The chunks of `Text` and
+    `ByteString` streams are slices that keep the input alive; copy the ones
+    you keep if that matters. [PR 638].
+
+  ### Parse errors
+
+  * `ErrorItem` is indexed by `Polarity`: expected items have the type
+    `ErrorItem 'Expected t` and unexpected ones `ErrorItem 'Unexpected t`.
+    `ErrorItem` has no `Read` or `Generic` instance. [PR 648].
+  * `errorBundlePrettyWith` no longer requires `VisualStream`. [PR 648].
+  * `errorBundlePrettyForGhcPreProcessors` separates errors, puts a space
+    after the position of single-line messages, and ends with a newline. [PR
+    626].
+
+  ### Parsing
+
+  * Removed the `IsString` instance for `ParsecT` so that users can define
+    their own. Use `chunk` or `string` instead of string literals. [Issue
+    515].
+  * `(<|>)` again reports the error of the branch that got furthest, as before
+    9.8.0, when one branch fails further on and the other where the
+    alternation started. The expected items of the latter stay as hints, which
+    `label` replaces with its label, so `(<|>)` stays associative. [Issue
+    645], [PR 647], [PR 651].
+  * Hints go only to errors at the offset where they were collected, not to
+    errors reported elsewhere, for example with `parseError` after consuming
+    input or with `region` and `setErrorOffset`. [PR 647].
+  * `withRecovery r p` reports that it consumed input when `p` fails after
+    consuming and `r` succeeds without consuming, so an enclosing alternative
+    is no longer tried from where `p` started. [PR 631].
+  * `char'`, `string'`, and `symbol'` treat two characters as equal when
+    `toLower . toUpper` maps them to the same one, so `char'` is symmetric,
+    and `string'` no longer folds case fully, which made `"ss"` match `"ß"`
+    but not `"ßx"`. They require `Token s ~ Char`, or `Token s ~ Word8` in the
+    `Byte` modules, instead of `FoldCase (Tokens s)`. [PR 628].
+  * Added a `MonadAccum` instance for `ParsecT`, and `MonadParsec` and
+    `MonadParsecDbg` instances for the CPS `WriterT` and `RWST`. [Issue 522],
+    [PR 642].
+  * The parsers of `Text.Megaparsec.Byte.Binary` return evaluated numbers. [PR
+    634].
+
+  ### Parser state
+
+  * Hints are kept in the new `stateHints` field of `State` instead of being
+    passed between the continuations of `ParsecT`. `Hints`, `accHints`, and
+    `refreshHints` are gone from `Text.Megaparsec.Internal`, `OK` carries no
+    hints, and `toHints` and `withHints` work with `Set`s and `State`. Running
+    a parser requires `Stream s`, and `runParsecT` returns errors without
+    hints, which are in the returned `State`. `withRecovery` passes the
+    recovering parser the error with the hints at its offset and keeps the
+    hints of that parser, `observing` returns errors with the hints at their
+    offset, and `region` no longer adds the expected items of the original
+    error back. [PR 647].
+  * `PosState` is defined in `Text.Megaparsec.Pos`, and
+    `Text.Megaparsec.State` re-exports it. [PR 647].
+
+  ### Performance
+
+  * `ParsecT` is faster: the program benchmarks allocate 8.8% less and retire
+    6.3% fewer instructions. [PR 636].
+  * `takeWhileP` and `takeWhile1P` build the parser state strictly, which
+    saves the program benchmarks another 7.3% of allocations and 3.4% of
+    instructions, and on `Text` they and `takeRest` no longer allocate two
+    thunks per character: Dhall's parser allocates 4.0% less and stache's up
+    to 22.5% less. [PR 652], [PR 653].
+  * The lexer benchmarks allocate 59–73% less and retire 43–67% fewer
+    instructions, and `char'` is up to 5 times faster. [PR 628], [PR 634].
+  * `errorBundlePretty` allocates up to 31% less and retires up to 16% fewer
+    instructions, `sourcePosPretty` allocates 25% less, and `getSourcePos`
+    retires 21% fewer instructions over printable ASCII. [PR 634], [PR 655],
+    [PR 656].
+
+  ### Dependencies and packaging
+
+  * The test suite is back in the `megaparsec` package and no longer uses
+    `hspec-megaparsec`. The `megaparsec-tests` package is discontinued. [PR
+    619].
+  * Raised the lower bounds of `mtl` to 2.3.1, of `parser-combinators` to 1.2,
+    and of `array`, `bytestring`, `containers`, `deepseq`, `text`, and
+    `transformers` to the versions that GHC 9.6 ships. Megaparsec now depends
+    on `ghc-prim` and no longer on `case-insensitive`. [Issue 522], [PR 628],
+    [PR 636], [PR 642].
+
+  [Issue 515]: https://github.com/mrkkrp/megaparsec/issues/515
+  [Issue 522]: https://github.com/mrkkrp/megaparsec/issues/522
+  [Issue 608]: https://github.com/mrkkrp/megaparsec/issues/608
+  [PR 619]: https://github.com/mrkkrp/megaparsec/pull/619
+  [PR 626]: https://github.com/mrkkrp/megaparsec/pull/626
+  [PR 628]: https://github.com/mrkkrp/megaparsec/pull/628
+  [PR 630]: https://github.com/mrkkrp/megaparsec/pull/630
+  [PR 631]: https://github.com/mrkkrp/megaparsec/pull/631
+  [PR 634]: https://github.com/mrkkrp/megaparsec/pull/634
+  [PR 636]: https://github.com/mrkkrp/megaparsec/pull/636
+  [PR 638]: https://github.com/mrkkrp/megaparsec/pull/638
+  [PR 639]: https://github.com/mrkkrp/megaparsec/pull/639
+  [PR 642]: https://github.com/mrkkrp/megaparsec/pull/642
+  [PR 643]: https://github.com/mrkkrp/megaparsec/pull/643
+  [PR 644]: https://github.com/mrkkrp/megaparsec/pull/644
+  [Issue 645]: https://github.com/mrkkrp/megaparsec/issues/645
+  [PR 647]: https://github.com/mrkkrp/megaparsec/pull/647
+  [PR 648]: https://github.com/mrkkrp/megaparsec/pull/648
+  [PR 649]: https://github.com/mrkkrp/megaparsec/pull/649
+  [PR 651]: https://github.com/mrkkrp/megaparsec/pull/651
+  [PR 652]: https://github.com/mrkkrp/megaparsec/pull/652
+  [PR 653]: https://github.com/mrkkrp/megaparsec/pull/653
+  [PR 655]: https://github.com/mrkkrp/megaparsec/pull/655
+  [PR 656]: https://github.com/mrkkrp/megaparsec/pull/656
+  [PR 658]: https://github.com/mrkkrp/megaparsec/pull/658
 
   ## Megaparsec 9.8.3
 
@@ -1210,289 +1361,103 @@ changelog-type: markdown
 description: |
   # Megaparsec
 
-  [![License FreeBSD](https://img.shields.io/badge/license-FreeBSD-brightgreen.svg)](http://opensource.org/licenses/BSD-2-Clause)
+  [![License FreeBSD](https://img.shields.io/badge/license-FreeBSD-brightgreen.svg)](https://opensource.org/licenses/BSD-2-Clause)
   [![Hackage](https://img.shields.io/hackage/v/megaparsec.svg?style=flat)](https://hackage.haskell.org/package/megaparsec)
-  [![Stackage Nightly](http://stackage.org/package/megaparsec/badge/nightly)](http://stackage.org/nightly/package/megaparsec)
-  [![Stackage LTS](http://stackage.org/package/megaparsec/badge/lts)](http://stackage.org/lts/package/megaparsec)
-  [![CI](https://github.com/mrkkrp/megaparsec/actions/workflows/ci.yaml/badge.svg)](https://github.com/mrkkrp/megaparsec/actions/workflows/ci.yaml)
+  [![Stackage Nightly](https://www.stackage.org/package/megaparsec/badge/nightly)](https://www.stackage.org/nightly/package/megaparsec)
+  [![Stackage LTS](https://www.stackage.org/package/megaparsec/badge/lts)](https://www.stackage.org/lts/package/megaparsec)
 
   * [Features](#features)
-      * [Core features](#core-features)
-      * [Error messages](#error-messages)
-      * [External lexers](#external-lexers)
-      * [Character and binary parsing](#character-and-binary-parsing)
-      * [Lexer](#lexer)
   * [Documentation](#documentation)
-  * [Tutorials](#tutorials)
   * [Performance](#performance)
-  * [Comparison with other solutions](#comparison-with-other-solutions)
-      * [Megaparsec vs Attoparsec](#megaparsec-vs-attoparsec)
-      * [Megaparsec vs Parsec](#megaparsec-vs-parsec)
-      * [Megaparsec vs Trifecta](#megaparsec-vs-trifecta)
-      * [Megaparsec vs Earley](#megaparsec-vs-earley)
-      * [Megaparsec vs Flatparse](#megaparsec-vs-flatparse)
+  * [Comparison with other libraries](#comparison-with-other-libraries)
   * [Related packages](#related-packages)
   * [Prominent projects that use Megaparsec](#prominent-projects-that-use-megaparsec)
   * [Links to announcements and blog posts](#links-to-announcements-and-blog-posts)
   * [Contribution](#contribution)
   * [License](#license)
 
-  This is an industrial-strength monadic parser combinator library. Megaparsec
-  is a feature-rich package that strikes a nice balance between speed,
-  flexibility, and the quality of parse errors.
+  Megaparsec is an industrial-strength monadic parser combinator library that
+  strikes a balance between speed, flexibility, and the quality of parse
+  errors.
 
   ## Features
 
-  The project provides flexible solutions for common parsing needs. This
-  section describes them briefly. If you're looking for comprehensive
-  documentation, see the [section about documentation](#documentation).
-
-  ### Core features
-
-  The package is built around `MonadParsec`, an MTL-style type class. Most
-  features work with all instances of `MonadParsec`. You can achieve various
-  effects by combining monad transformers, i.e. by building a monadic stack.
-  Since the common monad transformers like `WriterT`, `StateT`, and `ReaderT`
-  are instances of the `MonadParsec` type class, you can also wrap `ParsecT`
-  *in* these monads, achieving, for example, backtracking state.
-
-  `ParsecT` is also an instance of many type classes itself. The most useful
-  ones are `Monad`, `Applicative`, `Alternative`, and `MonadParsec`.
-
-  Megaparsec includes all functionality that is typically available in
-  Parsec-like libraries and also features some special combinators:
-
-  * `parseError` allows us to end parsing and report an arbitrary parse error.
-  * `withRecovery` can be used to recover from parse errors “on the fly” and
-    continue parsing. Once parsing is finished, the collected parse errors may
-    be reported or ignored altogether.
-  * `observing` makes it possible to “observe” parse errors without ending
-    parsing.
-
-  In addition, Megaparsec features high-performance combinators similar to
-  those found in [Attoparsec][attoparsec]:
-
-  * `tokens` makes it easy to parse several tokens in a row (`string` and
-    `string'` are built on top of this primitive). It is about 100 times
-    faster than matching a string token by token. `tokens` returns a “chunk”
-    of the original input, meaning that if you parse `Text`, it'll return
-    `Text` without repacking.
-  * `takeWhileP` and `takeWhile1P` are about 150 times faster than approaches
-    involving `many`, `manyTill`, and other similar combinators.
-  * `takeP` allows us to grab `n` tokens from the stream and returns them as a
-    “chunk” of the stream.
-
-  Megaparsec is about as fast as Attoparsec if you write your parser carefully
-  (see also [the section about performance](#performance)).
-
-  The library can currently work with the following types of input stream
-  out of the box:
-
-  * `String = [Char]`
-  * `ByteString` (strict and lazy)
-  * `Text` (strict and lazy)
-
-  It's also possible to make it work with custom token streams by making them
-  an instance of the `Stream` type class.
-
-  ### Error messages
-
-  * Megaparsec has typed error messages and the ability to signal custom parse
-    errors that better suit the user's domain of interest.
-
-  * The location of a parse error can be independent of the current offset in
-    the input stream. This is useful when you want a parse error to point to a
-    particular position after performing some checks.
-
-  * Instead of a single parse error, Megaparsec produces a `ParseErrorBundle`
-    data type that helps manage multi-error messages and pretty-print them,
-    making it easy to report multiple parse errors at once.
-
-  ### External lexers
-
-  Megaparsec works well with streams of tokens produced by tools like Alex.
-  The design of the `Stream` type class has changed significantly in recent
-  versions, but you can still work with custom streams of tokens.
-
-  ### Character and binary parsing
-
-  Megaparsec has decent support for Unicode-aware character parsing. Functions
-  for character parsing live in the [`Text.Megaparsec.Char`][tm-char] module.
-  Similarly, there is [`Text.Megaparsec.Byte`][tm-byte] module for parsing
-  streams of bytes.
-
-  ### Lexer
-
-  [`Text.Megaparsec.Char.Lexer`][tm-char-lexer] is a module that should help
-  you write your lexer. If you have used `Parsec` in the past, this module
-  “fixes” its particularly inflexible `Text.Parsec.Token`.
-
-  [`Text.Megaparsec.Char.Lexer`][tm-char-lexer] is intended to be imported
-  qualified, and it's not included in [`Text.Megaparsec`][tm]. The module
-  doesn't impose how you should write your parser, but certain approaches may
-  be more elegant than others. An especially important theme is the parsing of
-  white space, comments, and indentation.
-
-  The design of the module lets you solve simple tasks quickly and doesn't get
-  in the way when you need to implement something less standard.
-
-  [`Text.Megaparsec.Byte.Lexer`][tm-byte-lexer] is also available for users
-  who wish to parse binary data.
+  * The combinators work in any instance of `MonadParsec`: `ParsecT` itself,
+    and `StateT`, `ReaderT`, `WriterT`, and `RWST` wrapped around it, so
+    state can backtrack along with the parser.
+  * Input can be `String`, strict or lazy `Text` and `ByteString`, `Seq
+    Char`, tokens from an external lexer such as Alex
+    ([`Text.Megaparsec.TokenStream`][tm-token-stream]), or any instance of
+    the `Stream` type class.
+  * `tokens`, `takeWhileP`, `takeWhile1P`, and `takeP` consume runs of tokens
+    at once and return them as chunks of the input, for example as slices of
+    `Text` or `ByteString`, as Attoparsec does.
+  * Parse errors quote the offending line and underline the unexpected
+    tokens. Errors can carry custom data, several of them can be reported at
+    once after recovering with `withRecovery`, and `region` can add context
+    to the errors of a part of the parser.
+  * [`Text.Megaparsec.Layout`][tm-layout] parses languages where indentation
+    matters, such as Haskell or Python, by checking the [offside
+    rule][offside-rule] before every token.
+  * [`Text.Megaparsec.Char.Lexer`][tm-char-lexer] and
+    [`Text.Megaparsec.Byte.Lexer`][tm-byte-lexer] help with white space,
+    comments, numbers, and literals, and
+    [`Text.Megaparsec.Byte.Binary`][tm-byte-binary] parses numbers in binary
+    formats.
+  * [`Text.Megaparsec.Debug`][tm-debug] traces what a parser consumes,
+    returns, and expects.
 
   ## Documentation
 
-  Megaparsec is well-documented. See the [current version of Megaparsec
-  documentation on Hackage][hackage].
-
-  ## Tutorials
-
-  You can find the most complete Megaparsec tutorial [here][the-tutorial]. It
-  should provide enough guidance to get you started with your parsing tasks.
+  The [documentation on Hackage][hackage] covers every module, and [the
+  tutorial][the-tutorial] walks through writing parsers with Megaparsec.
 
   ## Performance
 
-  Despite being flexible, Megaparsec is also fast. Here is how Megaparsec
-  compares to [Attoparsec][attoparsec] (the fastest widely used parsing
-  library in the Haskell ecosystem):
+  The same CSV, log, and JSON parsers in Parsec, Attoparsec, Megaparsec, and
+  Flatparse, each written the way its library is meant to be used, take this
+  long and allocate this much on real documents: 8.8 MB of airport codes in
+  CSV, 3.3 MB of a web server's access log, and the three JSON documents of
+  nativejson-benchmark:
 
-  Test case         | Execution time | Allocated | Max residency
-  ------------------|---------------:|----------:|-------------:
-  CSV (Attoparsec)  |       76.50 μs |   397,784 |        10,544
-  CSV (Megaparsec)  |       64.69 μs |   352,408 |         9,104
-  Log (Attoparsec)  |       302.8 μs | 1,150,032 |        10,912
-  Log (Megaparsec)  |       337.8 μs | 1,246,496 |        10,912
-  JSON (Attoparsec) |       18.20 μs |   128,368 |         9,032
-  JSON (Megaparsec) |       25.45 μs |   203,824 |         9,176
+  | | Parsec | Attoparsec | Megaparsec | Flatparse |
+  |---|---:|---:|---:|---:|
+  | Airport codes, time | 1.18 s | 239 ms | 147 ms | 98.6 ms |
+  | Airport codes, allocated | 4.36 GB | 600 MB | 448 MB | 203 MB |
+  | NASA access log, time | 385 ms | 35.1 ms | 19.7 ms | 8.62 ms |
+  | NASA access log, allocated | 1.63 GB | 149 MB | 97.7 MB | 27.2 MB |
+  | twitter.json, time | 50.5 ms | 6.20 ms | 6.03 ms | 2.07 ms |
+  | twitter.json, allocated | 306 MB | 32.1 MB | 30.6 MB | 4.84 MB |
+  | canada.json, time | 254 ms | 56.1 ms | 30.6 ms | 23.3 ms |
+  | canada.json, allocated | 1.50 GB | 225 MB | 187 MB | 91.3 MB |
+  | citm_catalog.json, time | 93.8 ms | 13.6 ms | 13.9 ms | 5.47 ms |
+  | citm_catalog.json, allocated | 783 MB | 71.9 MB | 74.4 MB | 12.3 MB |
 
-  You can run the benchmarks yourself by executing:
+  The parsers, the documents, and the details of the setup are in
+  [megaparsec-10-comparative-benchmarks][comparative-benchmarks]. Megaparsec's
+  own benchmarks in [`bench`](bench) measure the allocations and instructions
+  of every primitive and of complete parsers, and CI checks the allocations of
+  every change against them.
 
-  ```
-  $ nix-build -A benches.parsers-bench
-  $ cd result/bench
-  $ ./bench-memory
-  $ ./bench-speed
-  ```
+  ## Comparison with other libraries
 
-  More information about benchmarking and development can be found
-  [here][hacking].
-
-  ## Comparison with other solutions
-
-  There are quite a few libraries that can be used for parsing in Haskell.
-  Let's compare Megaparsec with some of them.
-
-  ### Megaparsec vs Attoparsec
-
-  [Attoparsec][attoparsec] is another prominent Haskell library for parsing.
-  Although both libraries deal with parsing, it's usually easy to decide which
-  one you need for a particular project:
-
-  * *Attoparsec* is sometimes faster but not as feature-rich. It should be used
-    when you want to process large amounts of data and performance matters more
-    than the quality of error messages.
-
-  * *Megaparsec* is good for parsing source code or other human-readable text.
-    It has better error messages and is implemented as a monad transformer.
-
-  In short, if you work with something human-readable where the size of the
-  input data is moderate, it makes sense to go with Megaparsec; otherwise
-  Attoparsec may be a better choice.
-
-  ### Megaparsec vs Parsec
-
-  Since Megaparsec is a fork of [Parsec][parsec], we are bound to list the
-  main differences between the two libraries:
-
-  * Better error messages. Megaparsec has typed and custom error messages, and
-    it can also report multiple parse errors at once.
-
-  * Megaparsec can include the line on which a parse error happened as part of
-    the parse error. This makes it a lot easier to figure out where the error
-    occurred.
-
-  * Some quirks and bugs of Parsec are fixed.
-
-  * Better support for Unicode parsing in [`Text.Megaparsec.Char`][tm-char].
-
-  * Megaparsec has more powerful combinators and can parse languages where
-    indentation matters.
-
-  * Better documentation.
-
-  * Megaparsec can recover from parse errors “on the fly” and continue
-    parsing.
-
-  * Megaparsec allows us to conditionally process parse errors inside a running
-    parser. In particular, it's possible to define regions in which parse
-    errors, should they happen, get a “context tag”. This lets us build a
-    context stack like “in function definition foo”, “in expression x”, etc.
-
-  * Like Attoparsec, Megaparsec is faster and supports the efficient operations
-    `tokens`, `takeWhileP`, `takeWhile1P`, and `takeP`.
-
-  If you want to see a detailed change log, `CHANGELOG.md` may be helpful. Also
-  see [this original announcement][original-announcement] for another
-  comparison.
-
-  ### Megaparsec vs Trifecta
-
-  [Trifecta][trifecta] is another Haskell library featuring good error
-  messages. These are the common reasons why Trifecta may be problematic to
-  use:
-
-  * It is complicated, has no tutorials available, and its documentation
-    doesn't help much.
-
-  * Trifecta can parse `String` and `ByteString` natively, but not `Text`.
-
-  * It depends on `lens`, which is a very heavy dependency. If you're not into
-    `lens`, you may not like the API.
-
-  [Idris][idris] switched from Trifecta to Megaparsec, which allowed it to
-  [have better error messages and fewer dependencies][idris-testimony].
-
-  ### Megaparsec vs Earley
-
-  [Earley][earley] is a newer library that allows us to safely parse
-  context-free grammars (CFGs). Megaparsec is a lower-level library compared to
-  Earley, but there are still enough reasons to choose it:
-
-  * Megaparsec is faster.
-
-  * Your grammar may not be context-free, or you may want to introduce some
-    sort of state into the parsing process. Almost all non-trivial parsers
-    require state. Even if your grammar is context-free, state may allow for
-    additional niceties. Earley does not support that.
-
-  * Megaparsec's error messages are more flexible, allowing you to include
-    arbitrary data in them, return multiple error messages, mark regions that
-    affect any error that happens within them, etc.
-
-  In other words, Megaparsec is less safe but also more powerful.
-
-  ### Megaparsec vs Flatparse
-
-  [Flatparse][flatparse] is a newer library that focuses squarely on raw
-  parsing speed. On microbenchmarks it can be several times faster than both
-  Megaparsec and Attoparsec, and it produces considerably smaller object code.
-  It achieves this by making a number of trade-offs:
-
-  * Flatparse works only with strict `ByteString`. It does not support `Text`,
-    `String`, lazy input, or incremental parsing, whereas Megaparsec works with
-    all of these and with custom token streams via the `Stream` type class.
-
-  * Flatparse provides only a low-level interface to error handling and source
-    positions. Megaparsec has typed, custom, and multi-error messages out of
-    the box, along with error recovery and context-tagged regions.
-
-  * Flatparse distinguishes recoverable failures from unrecoverable errors and
-    leaves grammar and error propagation largely up to you, so it sits at a
-    lower level of abstraction than Megaparsec.
-
-  In short, if you need the absolute best performance and are willing to work
-  at a lower level with `ByteString` only, Flatparse is worth a look.
-  Megaparsec is the better choice when you value error messages, flexibility,
-  and support for a variety of input streams.
+  * [Parsec][parsec] is what Megaparsec started as a fork of. Megaparsec adds
+    the chunk primitives, which make it several times faster, error messages
+    with the offending line, custom error data, several errors per parse,
+    error recovery, and indentation-sensitive parsing.
+  * [Attoparsec][attoparsec] is designed for machine-generated data and can
+    parse input that arrives in chunks, which Megaparsec cannot. Its error
+    messages say what failed but not where. In the benchmarks above,
+    Megaparsec is as fast on `twitter.json` and `citm_catalog.json` and up to
+    1.8 times faster on the other documents.
+  * [Flatparse][flatparse] is the fastest of the four, but it parses only
+    strict `ByteString` and leaves error messages and source positions to its
+    user.
+  * [Trifecta][trifecta] also produces good error messages, but it depends on
+    `lens`, cannot parse `Text`, and has little documentation.
+  * [Earley][earley] parses context-free grammars safely. Megaparsec is lower
+    level but faster, and it can parse grammars that need state or are not
+    context-free.
 
   ## Related packages
 
@@ -1507,17 +1472,9 @@ description: |
   * [`cassava-megaparsec`](https://hackage.haskell.org/package/cassava-megaparsec)—Megaparsec
     parser of CSV files that plays nicely with
     [Cassava](https://hackage.haskell.org/package/cassava).
-  * [`tagsoup-megaparsec`](https://hackage.haskell.org/package/tagsoup-megaparsec)—a
-    library for easily using
-    [TagSoup](https://hackage.haskell.org/package/tagsoup) as a token type in
-    Megaparsec.
   * [`parser-combinators`](https://hackage.haskell.org/package/parser-combinators)—provides permutation and expression parsers [previously bundled with Megaparsec](https://markkarpov.com/post/megaparsec-7.html#parsercombinators-grows-megaparsec-shrinks).
   * [`faster-megaparsec`](https://hackage.haskell.org/package/faster-megaparsec)—speeds up parsing
     by trying a simple `MonadParsec` instance and falling back to `ParsecT` to report errors.
-  * [`parsers-megaparsec`](https://hackage.haskell.org/package/parsers-megaparsec)—provides
-    instances of the [`parsers`](https://hackage.haskell.org/package/parsers)
-    type classes (`Parsing`, `CharParsing`, `LookAheadParsing`, and
-    `TokenParsing`) for Megaparsec.
   * [`headed-megaparsec`](https://hackage.haskell.org/package/headed-megaparsec)—helps
     produce more informative parsers by distinguishing a parser's “head” from
     its “body”.
@@ -1528,8 +1485,6 @@ description: |
 
   Some prominent projects that use Megaparsec:
 
-  * [Idris](https://github.com/idris-lang/Idris2)—a general-purpose
-    functional programming language with dependent types
   * [Dhall](https://github.com/dhall-lang/dhall-haskell)—an advanced
     configuration language
   * [hnix](https://github.com/haskell-nix/hnix)—re-implementation of the Nix
@@ -1543,6 +1498,7 @@ description: |
   Here are some blog posts, mainly announcing new features of the project and
   describing what sort of things they make possible:
 
+  * [Megaparsec 10](https://markkarpov.com/post/megaparsec-10.html)
   * [Megaparsec 8](https://markkarpov.com/post/megaparsec-8.html)
   * [Megaparsec 7](https://markkarpov.com/post/megaparsec-7.html)
   * [Evolution of error messages](https://markkarpov.com/post/evolution-of-error-messages.html)
@@ -1572,35 +1528,42 @@ description: |
   [hackage]: https://hackage.haskell.org/package/megaparsec
   [the-tutorial]: https://markkarpov.com/tutorial/megaparsec.html
   [hacking]: ./HACKING.md
+  [comparative-benchmarks]: https://github.com/mrkkrp/megaparsec-10-comparative-benchmarks
 
-  [tm]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec.html
-  [tm-char]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Char.html
-  [tm-byte]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Byte.html
   [tm-char-lexer]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Char-Lexer.html
   [tm-byte-lexer]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Byte-Lexer.html
+  [tm-byte-binary]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Byte-Binary.html
+  [tm-debug]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Debug.html
+  [tm-layout]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-Layout.html
+  [tm-token-stream]: https://hackage.haskell.org/package/megaparsec/docs/Text-Megaparsec-TokenStream.html
 
   [attoparsec]: https://hackage.haskell.org/package/attoparsec
+  [offside-rule]: https://doi.org/10.1145/365230.365257
   [parsec]: https://hackage.haskell.org/package/parsec
   [trifecta]: https://hackage.haskell.org/package/trifecta
   [earley]: https://hackage.haskell.org/package/Earley
   [flatparse]: https://hackage.haskell.org/package/flatparse
-  [idris]: https://www.idris-lang.org/
-  [idris-testimony]: https://x.com/edwinbrady/status/950084043282010117
 
   [original-announcement]: https://mail.haskell.org/pipermail/haskell-cafe/2015-September/121530.html
 description-type: markdown
-hash: 0b854c49b56e0fcaa9d374d337e23a5c188a65bf47dc9c238ff39e36375a50dd
+hash: 2337f029e8302c7d24bbe337bc45624abf84de5f728dbe47fb58ee0bd51c480d
 homepage: https://github.com/mrkkrp/megaparsec
-latest: 9.8.3
+latest: 10.0.0
 license-name: BSD-2-Clause
 maintainer: Mark Karpov <markkarpov92@gmail.com>
 synopsis: Monadic parser combinators
 test-bench-deps:
+  QuickCheck: '>=2.17 && <2.20'
   base: '>=4.18 && <5'
-  bytestring: '>=0.2 && <0.13'
-  containers: '>=0.5 && <0.9'
-  criterion: '>=0.6.2.1 && <1.7'
-  deepseq: '>=1.3 && <1.6'
+  bytestring: '>=0.11.4 && <0.13'
+  containers: '>=0.6.7 && <0.9'
+  deepseq: '>=1.4.8 && <1.6'
+  hspec: '>=2 && <3'
+  lynceus: '>=0.0.1 && <0.1'
   megaparsec: '>=0'
-  text: '>=0.2 && <2.2'
-  weigh: '>=0.0.4'
+  mtl: '>=2.3.1 && <3'
+  parser-combinators: '>=1.2 && <2'
+  scientific: '>=0.3.7 && <0.4'
+  temporary: '>=1.1 && <1.4'
+  text: '>=2.0.2 && <2.2'
+  transformers: '>=0.6.1 && <0.7'
