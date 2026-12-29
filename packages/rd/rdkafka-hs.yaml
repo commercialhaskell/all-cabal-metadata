@@ -1,6 +1,7 @@
 all-versions:
 - 1.1.0.0
 - 1.1.0.1
+- 1.2.0.0
 author: Alexey Raga <alexey.raga@gmail.com>
 basic-deps:
   base: '>=4.21 && <5'
@@ -20,6 +21,38 @@ changelog: |
   this project adheres to the [Haskell Package Versioning Policy](https://pvp.haskell.org/).
 
   ## [Unreleased]
+
+  ## [1.2.0.0] - 2026-12-28
+
+  ### Added
+
+  - `Kafka.Transaction.commitPartitionsOffsetsTransaction` stages explicit next
+    offsets for multiple partitions in one call. It uses the same membership
+    checks as the plain record helper.
+  - `Kafka.Transaction` now exposes `pollTransactionBatch`, `TransactionRecord`,
+    `transactionRecord` and `commitTransactionRecordOffset`. Async subscribers
+    can abort, discard buffered work and rewind under a stable assignment
+    before resuming with fresh records.
+
+  ### Fixed
+
+  - Async consumers now forward partition queues before eager or cooperative
+    assignment. This removes a pause and resume race that could leave an
+    assigned partition idle until the next rebalance.
+  - Async transactional sends reject stale read membership with an
+    abort-required error. After a rebalance following delivery, users of
+    `commitOffsetMessageTransaction` must recreate the consumer in the same
+    group to resume plain sends. See [recovery steps](README.md#transactional-source-offsets).
+  - Ready async batches no longer wait for the background callback thread's
+    100 ms idle delay.
+  - `destroyConsumer` now waits for record polls to release their native
+    resources. Idle and subsequent polls report `RdKafkaRespErrState`.
+
+  ### Changed
+
+  - Consumer polls copy ASCII topic names without an intermediate character
+    list and avoid runtime handoffs when reading topic names and timestamps.
+  - Async batch polls can return a partial batch before the full timeout.
 
   ## [1.1.0.1] - 2026-12-27
 
@@ -194,7 +227,7 @@ description: |
   [hw-kafka-client](https://github.com/haskell-works/hw-kafka-client), whose last
   Hackage release, 5.3.0, dates from 2023. It contains the full upstream history,
   the upstream commits that were never released, and fixes dependents needed,
-  most importantly that a consumer fatal error is reported from every poll
+  most importantly that a consumer fatal error is reported from every live poll
   instead of being silently swallowed in the default callback poll mode. See
   [CHANGELOG.md](CHANGELOG.md) for everything that differs from hw-kafka-client
   5.3.0.
@@ -204,7 +237,7 @@ description: |
   Add the Hackage package to each component's `build-depends`:
 
   ```cabal
-  build-depends: rdkafka-hs >=1.1 && <1.2
+  build-depends: rdkafka-hs >=1.2 && <1.3
   ```
 
   To depend on a release tag instead, add this fallback to `cabal.project`:
@@ -213,7 +246,7 @@ description: |
   source-repository-package
     type: git
     location: https://github.com/shinzui/rdkafka-hs.git
-    tag: v1.1.0.1
+    tag: v1.2.0.0
   ```
 
   The modules are `Kafka.Consumer`, `Kafka.Producer`, `Kafka.Metadata`,
@@ -228,7 +261,7 @@ description: |
 
   ```diff
   -    hw-kafka-client >=5.3 && <6,
-  +    rdkafka-hs >=1.1 && <1.2,
+  +    rdkafka-hs >=1.2 && <1.3,
   ```
 
   Imports do not change: the `Kafka.*` module namespace, type names and record
@@ -236,7 +269,7 @@ description: |
   Requirements). Behaviour worth knowing when you switch:
 
   - A consumer fatal error (for example a static group member fenced by another
-    consumer with the same `group.instance.id`) is now reported by every poll as
+    consumer with the same `group.instance.id`) is now reported by every live poll as
     `Left (KafkaResponseError RdKafkaRespErrFatal)`, in both callback poll modes;
     `consumerFatalError` returns the cause. In `CallbackPollModeAsync` it used to
     be unobservable. A fatal consumer must be recreated.
@@ -251,8 +284,8 @@ description: |
     records to `pollMessage`.
   - `closeConsumer` leaves the group gracefully but never frees the client,
     which waits for its garbage-collector finalizer; it can block against an
-    unresponsive broker. `destroyConsumer` frees the client immediately, within a
-    bound. Close first if you need a graceful departure.
+    unresponsive broker. `destroyConsumer` waits for record polls to finish native
+    cleanup and frees the client synchronously. Close first if you need a graceful departure.
 
   ## Requirements
 
@@ -343,9 +376,12 @@ description: |
   through callbacks, which run only while something polls the client. A consumer
   has one of two callback poll modes, set with `callbackPollMode`:
 
-  - `CallbackPollModeAsync` (the default): a background thread polls every
-    100 ms to serve callbacks, and records are redirected to a separate queue
-    that `pollMessage` reads. Callbacks keep running while the application is
+  - In `CallbackPollModeAsync` (the default), a background thread polls with
+    zero timeout and then sleeps for 100 ms outside the lock shared with
+    `pollMessageBatch`. Events arriving during the sleep may wait until the
+    next poll. A ready batch can proceed during the sleep but must wait for
+    any running callback. Both record polling APIs read from a separate
+    queue. Callbacks keep running while the application is
     busy, so librdkafka's `max.poll.interval.ms` cannot detect an application
     that has stopped polling.
   - `CallbackPollModeSync`: callbacks run inside the application's own
@@ -362,8 +398,8 @@ description: |
   ### Fatal errors
 
   Some errors are permanent: once librdkafka raises a fatal error on a consumer,
-  it stops all group activity, and the only remedy is a new consumer. Every poll
-  then returns `Left (KafkaResponseError RdKafkaRespErrFatal)`, in both poll modes,
+  it stops all group activity, and the only remedy is a new consumer. Until destruction closes admission, each
+  plain poll returns `Left (KafkaResponseError RdKafkaRespErrFatal)`, in both poll modes,
   and `consumerFatalError` returns the underlying cause:
 
   ```haskell
@@ -376,6 +412,7 @@ description: |
         cause <- consumerFatalError consumer
         putStrLn ("consumer is permanently broken: " <> show cause)
         -- close or destroy it, then create a new consumer
+      Left (KafkaResponseError RdKafkaRespErrState) -> pure () -- shutdown
       Left err -> print err >> consumeLoop consumer
   ```
 
@@ -471,9 +508,34 @@ description: |
   group rebalance at once) and commits offsets if auto-commit is enabled. It does
   not free the librdkafka client, which otherwise waits for a garbage collection,
   and it can block against an unresponsive broker. `destroyConsumer` stops the
-  consumer's threads and closes its broker connections before it returns; every
-  other operation on the consumer is invalid afterwards. Closing and destroying
-  are each safe to repeat.
+  consumer's threads and closes its broker connections before it returns.
+  Closing and destroying are each safe to repeat. Concurrent destroyers wait
+  for the same cleanup.
+
+  You can call `destroyConsumer` while another thread waits in a record poll.
+  Destruction first stops admitting new polls. A poll that already acquired
+  records or an error finishes normally, including native message cleanup.
+  An idle poll interrupted by shutdown and any poll started after admission
+  closes return the following results, even after destruction finishes.
+
+  | Call | Shutdown result, with `err = KafkaResponseError RdKafkaRespErrState` |
+  | --- | --- |
+  | `pollMessage` | `Left err` |
+  | `pollMessageAttributed` | `Left (ConsumerMessageError err Nothing Nothing Nothing)` |
+  | `pollMessageBatch`, `pollTransactionBatch` | `[Left err]` for every size and mode |
+
+  Refused polls make no native calls. If a destroyer is interrupted, retry
+  destruction. Admission stays closed. Idle reads wait at most 50 ms at a time,
+  including for an infinite timeout. An async batch returns the first nonempty
+  result, which may be a partial batch before the full timeout. In both callback
+  modes the integration tests require destruction within one second during a
+  30-second idle poll on a responsive threaded runtime. Blocking callbacks,
+  scheduler stalls and large copies can extend that time.
+
+  Finish polling before graceful close. Serialize commits, seeks, explicit
+  callback polling and other operations with teardown, including diagnostic
+  queries. Never destroy from a callback. After destruction only record polls,
+  close and destroy are safe.
 
   ```haskell
   shutdownConsumer :: KafkaConsumer -> IO ()
@@ -618,6 +680,54 @@ description: |
         pure ()
   ```
 
+  ## Transactional source offsets
+
+  For an async subscriber that writes output and advances input together, set
+  `noAutoCommit` and `noAutoOffsetStore`. Use a unique transactional producer
+  per worker and call `initTransactions` before processing. Readers that
+  should see only committed output need `isolation.level=read_committed`.
+
+  1. Call `Kafka.Transaction.pollTransactionBatch`. Keep each `TransactionRecord`
+     and use `transactionRecord` to read its contents. Handle every poll error.
+  2. Begin a transaction, process a contiguous sequence from one partition in
+     offset order and confirm output delivery. Pass its last wrapper and the
+     original consumer to `commitTransactionRecordOffset`. This stages the next
+     offset. Call `commitTransaction` only after successful staging.
+  3. A local membership error is a nonfatal, nonretriable `KafkaBadSpecification`
+     with `kafkaErrorTxnRequiresAbort` set. **Abort the transaction** and check
+     the result. Discard all buffered work, even for retained partitions.
+     Once assignment stabilizes, call `rewindConsumer` with a positive timeout.
+     Check the result and repeat recovery if ownership changed during rewind.
+     Resume with fresh wrappers. Uncommitted partitions rewind to the beginning.
+
+  For one plain record, `commitOffsetMessageTransaction` adds one to its offset.
+  For a batch spanning several partitions, send all next positions together
+  with `commitPartitionsOffsetsTransaction`. Redpanda 26.2.1 can reject a
+  second offset send in one transaction. After processing offsets 0 and 1 on
+  partition 0 and offset 0 on partition 1, stage the following positions once
+  and check the result before committing.
+
+  ```haskell
+  commitPartitionsOffsetsTransaction producer consumer
+    [ TopicPartition source (PartitionId 0) (PartitionOffset 2)
+    , TopicPartition source (PartitionId 1) (PartitionOffset 1)
+    ] (Timeout 10000)
+  ```
+
+  Use one concrete next offset per topic and partition. The list API takes
+  these positions as given. Both plain APIs require the consumer that read
+  the records. After any successful read, including a wrapped
+  read, a rebalance makes plain records ambiguous on that consumer. Fresh polls
+  cannot restore eligibility. After abort, discard buffered records and recreate
+  the consumer in the same group to continue using plain sends. Manual and
+  synchronous consumers retain their existing send behavior. Serialize their
+  polls and sends and discard revoked work yourself.
+
+  Serialize all sends with teardown. Retry a retriable send with the same
+  record and consumer. The library rechecks eligibility on every attempt and
+  after native success. Broker validation of membership after the local check
+  requires `TxnOffsetCommit` version 3 or later.
+
   ## Development
 
   The Nix flake provides GHC, HLS, cabal, c2hs and librdkafka. Enter the shell
@@ -719,9 +829,9 @@ description: |
   by Alexey Raga and its contributors, which was itself inspired by
   [Haskakafka](https://github.com/cosbynator/haskakafka).
 description-type: markdown
-hash: dbf528dd0930e860048796b2fb961b8da0220c0bfd52ce10929bc21d5d20694c
+hash: 0bb52c127eb4b1c59b7d2a71dedae929b4e8ca1c6ba95d40fe7d72e7464cb930
 homepage: https://github.com/shinzui/rdkafka-hs
-latest: 1.1.0.1
+latest: 1.2.0.0
 license-name: MIT
 maintainer: Nadeem Bitar <nadeem@gmail.com>
 synopsis: Kafka bindings for Haskell backed by librdkafka
