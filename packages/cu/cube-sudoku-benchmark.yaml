@@ -1,0 +1,163 @@
+all-versions:
+- 1.0.0.0
+author: Patrick Schibli
+basic-deps:
+  array: '>=0.5.8 && <0.6'
+  base: '>=4.19.2 && <4.23'
+  bytestring: '>=0.12.1 && <0.13'
+  containers: '>=0.6.8 && <0.9'
+changelog: |
+  # 1.0.0.0
+
+  Initial release for Cube Sudoku Benchmark v1.0.0.
+
+  * Read 5,000 offline records with fixed splits and five difficulty tiers.
+  * Map face views to physical cells and check answers independently of the key.
+  * Compare pure or monadic solvers by split and tier, including abstentions.
+  * Follow naked singles to a fixed point in an executable tutorial.
+  * Verify source hashes and reproduce training-set results.
+changelog-type: markdown
+description: |
+  # Cube Sudoku Benchmark for Haskell
+
+  How far can a constraint solver get with one inference rule? On these
+  4,000 training puzzles, repeatedly filling cells with just one legal digit
+  solves 794 cases. The six faces meet at shared edges and corners. In one
+  example, **every pair of faces leaves two choices, yet all three force a 9**.
+
+  Start with the [constraint propagation tutorial](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/tutorial/Propagation.md)
+  or use your own solver. The package includes 5,000 puzzles, a board model,
+  an independent validator and a small reference solver. All work offline.
+
+  ## Quick start
+
+  From a source checkout or the unpacked source archive, use GHC and
+  cabal-install. The Haskell dependencies are `base`, `array`, `bytestring`
+  and `containers`. No external solver, game or data download is needed.
+
+  ```sh
+  cabal build --offline
+  cabal test --offline --test-show-details=direct
+  cabal bench singles --offline
+  cabal haddock --offline
+  ```
+
+  To use the library in a Cabal project, add `cube-sudoku-benchmark` to
+  `build-depends`. During local development, include this source directory
+  in the `packages` field of your `cabal.project`.
+
+  ## Evaluate a solver
+
+  Use the compiled library when evaluating thousands of cases interactively.
+  After `cabal build --offline`, start GHCi from the source root.
+
+  ```sh
+  cabal exec --offline -- ghci -package=cube-sudoku-benchmark
+  ```
+
+  Enter these lines in GHCi.
+
+  ```haskell
+  import Sudoku.Cube.Benchmark
+  training <- loadSplit Train
+  let report = benchmarkSolver solveSingles training
+  let score = overall report
+  print (attempted score, solvedCount score, incorrectCount score, unansweredCount score)
+  -- (4000,794,0,3206)
+  solveRate (tierScore Easy report)
+  -- Just 0.9925
+  solvedCount (stratumScore Train Easy report)
+  -- 794
+  ```
+
+  Replace `solveSingles` with any function of type `Board -> Maybe Board`.
+  The runner passes only the clues. Use `benchmarkSolverM` for a solver
+  that performs I/O or keeps state. Each input record is scored once in
+  order. The caller controls timeouts and exceptions.
+
+  | Solver response | Outcome |
+  | --- | --- |
+  | `Just board` preserves every clue and satisfies all 150 units | `Solved` |
+  | `Just board` contains a blank, changes a clue or violates a unit | `Incorrect violation` |
+  | `Nothing` | `Unanswered` |
+
+  `solveRate` divides solved cases by **all cases**, including abstentions.
+  It returns `Nothing` for an empty group. `overall`, `tierScore`, `splitScore`
+  and `stratumScore` aggregate counts. Use `assess` on an individual response
+  to inspect the first violation. Parsing failures from an external solver
+  should be handled explicitly by its adapter. The benchmark measures
+  completion and correctness, not elapsed time.
+
+  ## Understand the board
+
+  `Sudoku.Cube.Grid` works on arbitrary boards in the published cell order.
+  It has no dataset access. `Sudoku.Cube.Benchmark` re-exports the grid API
+  and adds loading, filtering and evaluation.
+
+  * `parseBoard` accepts 386 ASCII digits. Zero means blank. `renderBoard`
+    preserves leading zeros. Row, column, unit and cell indices start at zero.
+  * `cellAt`, `positions`, `coordinates` and `faceGrid` connect the 486 views to
+    386 physical cells. The 150 distinct rows, columns and boxes are in `units`.
+  * `faceCandidates` computes legal digits separately for each incident face.
+    `candidates` combines all constraints. Check `digitAt` to distinguish a
+    filled cell from a blank with an empty domain.
+  * `singleStep` fills one simultaneous round of naked singles. `propagate`
+    stops at a fixed point or a local contradiction. `solveSingles` returns
+    only completed answers. It never guesses.
+  * `checkSolution` verifies clues and units without comparing against an
+    answer key. A successful check does not prove uniqueness.
+
+  The [solver comparison](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/examples/Compare.hs) runs the reference strategy with
+  three different round limits. Two smaller examples inspect a
+  [corner](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/examples/Corner.hs) and report [clue counts](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/examples/Report.hs).
+
+  ```sh
+  cabal exec --offline -- runghc -package=cube-sudoku-benchmark examples/Corner.hs
+  cabal exec --offline -- runghc -package=cube-sudoku-benchmark examples/Report.hs
+  ```
+
+  ## Reproduce an evaluation
+
+  | Split | Per tier | Total | Intended use |
+  | --- | ---: | ---: | --- |
+  | Train | 800 | 4,000 | Develop and compare strategies |
+  | Validation | 100 | 500 | Select parameters |
+  | Test | 100 | 500 | Final evaluation |
+
+  The tiers are Easy, Medium, Hard, Expert and Master. The tier and
+  `engineRating` (the reference grader's hardest technique) are distinct.
+  Both are metadata. Keep the answer and metadata out of the solver inputs.
+  Keep transformations of a puzzle in the same split. Record the split,
+  solver settings, dataset version and counts for every outcome.
+
+  The tests compare the geometry against the archived topology and check all
+  5,000 answers and propagation results. For a separate data check with
+  Python 3.9 or later, run `python3 tools/verify.py`. It reconstructs the
+  JSON Lines files in memory and checks their SHA-256 hashes and the topology
+  against `data/source-manifest.json`.
+
+  ## Data and attribution
+
+  Patrick Schibli / Dream Factory (2026).
+  [Cube Sudoku Benchmark, version 1.0.0](https://doi.org/10.5281/zenodo.24342566).
+  The three data tables are lossless tab-separated conversions of the
+  published JSON Lines files. The topology and source manifest are unchanged.
+  The [methodology](https://www.dream-factory.app/cubesudoku/en/datasets)
+  describes generation, difficulty labels and split construction.
+
+  The code, examples, tests and documentation use Apache-2.0. The data
+  use CC BY 4.0. See [NOTICE](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/NOTICE), [LICENSE](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/LICENSE) and
+  [LICENSE-DATA](https://github.com/PatrickSchibli/cube-sudoku-haskell/blob/5a98b69b72f52f892e03a039688683cc5d9bd079/LICENSE-DATA). AI tools assisted with implementation,
+  tests and documentation. The reference solver uses only the published
+  rules and geometry.
+description-type: markdown
+hash: c3d441ad77f9d921953d8eeaa4431967e92c0f9c6373054ad83b3a477fae95ba
+homepage: https://www.dream-factory.app/cubesudoku/en/datasets
+latest: 1.0.0.0
+license-name: Apache-2.0 AND CC-BY-4.0
+maintainer: Patrick Schibli <patrick@dream-factory.app>
+synopsis: Evaluate constraint solvers on 5,000 connected Sudoku puzzles
+test-bench-deps:
+  base: '>=4.19.2 && <4.23'
+  containers: '>=0.6.8 && <0.9'
+  cube-sudoku-benchmark: '>=0'
