@@ -1,0 +1,349 @@
+all-versions:
+- 0.2.0.0
+author: Fred Mitchell
+basic-deps:
+  base: '>=4.17 && <4.23'
+  bytestring: '>=0.11 && <0.13'
+  containers: '>=0.6 && <0.9'
+  postillon: '>=0'
+  serialise: '>=0.2.6 && <0.3'
+  text: '>=2.0 && <2.2'
+  ulid: '>=0.3.3 && <0.4'
+  wide-word: '>=0.1.5 && <0.2'
+  zeromq4-haskell: '>=0.8 && <0.9'
+changelog: |
+  # Revision history for postillon
+
+  ## 0.2.0.0 -- 2026-12-29
+
+  * Publish/subscribe: pubForever, subForever, withPub, withSub, subscribe and
+    unsubscribe.
+  * Push/pull: pushForever, pullForever, withPush and withPull.
+  * Breaking: Data.Flow.Zio's Topic is now the ByteString that sockets use. The
+    newtype over String, which nothing used, is gone.
+  * The playground programs are built only with the playground flag.
+  * A real test suite, and bounds on all dependencies.
+
+  ## 0.1.0.0 -- YYYY-mm-dd
+
+  * First version. Released on an unsuspecting world.
+changelog-type: text
+description: |
+  * postillon
+  #+HTML: <img src="docs/images/postillon.webp" width="160" alt="Postillon"/>
+
+    General-purpose data flow over ZeroMQ, as the =Data.Flow= library.
+
+    Router and dealer, publish and subscribe, push and pull: in one program or
+    many, on one machine or several, in Haskell or anything else that speaks
+    ZeroMQ.
+
+    + *Typed sockets*: a socket knows its own kind, so forgetting whom a router's
+      message is for does not compile.
+    + *Typed messages*: =Hello=, =Start=, =Ack= and =Data=, each with its kind in a
+      frame of its own. Data that happens to say "ACK" is still data.
+    + *CBOR* payloads, readable from most languages.
+    + *Checked identities*: a dealer's identity always keeps ZeroMQ's rules.
+    + *Closes promptly*: within a second, even if the other side is gone or stuck.
+
+    [[https://github.com/flajann2/powerdeck][PowerDeck]] uses it to let plugins, in Haskell or Python, follow a Stream Deck.
+
+    It is young, and its interface may still change.
+
+  ** Build
+
+     Needs GHC 9.4 or later, and the ZeroMQ C library (e.g. =aura -S zeromq= on Arch).
+
+     Run `$ cabal build` to build the library and all playground programs.
+
+  ** Using it in a project
+
+     Add =postillon ^>=0.2= to your =build-depends=.
+
+     For a version that is not on Hackage, also add this to your =cabal.project=,
+     with the commit you want:
+
+     #+begin_src cabal
+     source-repository-package
+       type:     git
+       location: https://github.com/flajann2/postillon
+       tag:      <commit>
+     #+end_src
+
+  *** A router and a dealer
+
+      The simple way is =routerForever= and =dealerForever=. The router asks every
+      dealer it knows for a payload, again and again, here every second:
+
+      #+begin_src haskell
+      module Main (main) where
+
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = routerForever "tcp://127.0.0.1:5555" 1000 $ \(who, bytes) ->
+        putStrLn (displayUniqueID who <> " sent " <> show bytes)
+      #+end_src
+
+      The dealer makes a payload each time it is asked. Payloads are bytes, and
+      =serialise= turns most things into those:
+
+      #+begin_src haskell
+      module Main (main) where
+
+      import Codec.Serialise (serialise)
+      import Data.ByteString.Lazy qualified as BL
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = do
+        me <- either fail pure (uniqueIDFromString "worker-1")
+        dealerForever "tcp://127.0.0.1:5555" me produce (const (pure ()))
+       where
+        produce i = pure (BL.toStrict (serialise (i, "some work")))
+      #+end_src
+
+      To read one back, use =deserialiseOrFail=. The playground's =ZRouter.hs= does.
+
+  *** Publish and subscribe
+
+      One publisher, any number of subscribers, and each gets every payload on the
+      topics it asked for:
+
+      #+begin_src haskell
+      {-# LANGUAGE OverloadedStrings #-}
+      module Main (main) where
+
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = pubForever "tcp://127.0.0.1:5558" 1000 $ \i ->
+        pure (if even i then "deck/keys" else "deck/dials", "some news")
+      #+end_src
+
+      #+begin_src haskell
+      {-# LANGUAGE OverloadedStrings #-}
+      module Main (main) where
+
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = subForever "tcp://127.0.0.1:5558" ["deck/keys"] $ \(topic, bytes) ->
+        print (topic, bytes)
+      #+end_src
+
+      + A subscription matches every topic that starts with it: ="deck"= also gets
+        ="decks"=, and =""= gets everything.
+      + The publisher never waits. Whoever is not connected yet, or is too far
+        behind, misses out, and nobody is told. If every payload matters, use
+        push and pull, or a router.
+
+  *** Push and pull
+
+      Each payload goes to just one puller, so this spreads work. The side there is
+      one of binds, and the side there are many of connects. Here is one source of
+      work:
+
+      #+begin_src haskell
+      module Main (main) where
+
+      import Codec.Serialise (serialise)
+      import Data.ByteString.Lazy qualified as BL
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = pushForever (Bind "tcp://127.0.0.1:5559") $ \i ->
+        pure (BL.toStrict (serialise (i, "some work")))
+      #+end_src
+
+      And a worker, of which you can run several:
+
+      #+begin_src haskell
+      module Main (main) where
+
+      import Data.Flow.Zio
+
+      main :: IO ()
+      main = pullForever (Connect "tcp://127.0.0.1:5559") print
+      #+end_src
+
+      To collect results from many workers, turn it round: =Bind= the pull, and
+      =Connect= the pushes.
+
+      + The pusher waits while there is no puller, or while all their queues are full.
+      + Pullers take turns, whether busy or not, and work waits in a queue for each. If
+        one dies, what was in its queue is lost.
+
+  *** Your own loop
+
+      =Data.Flow.Zio.Socket= has the sockets themselves, to talk whenever you like.
+      There is one =send= and one =receive=, and the kind of socket decides what they
+      take and give:
+
+      | Socket           | =send= takes, =receive= gives    |
+      |------------------+----------------------------------|
+      | =Socket 'Router= | =(UniqueID, Message)=            |
+      | =Socket 'Dealer= | =Message=                        |
+      | =Socket 'Pub=    | =(Topic, Message)=, send only    |
+      | =Socket 'Sub=    | =(Topic, Message)=, receive only |
+      | =Socket 'Push=   | =Message=, send only             |
+      | =Socket 'Pull=   | =Message=, receive only          |
+
+      Open them with =withRouter=, =withDealer=, =withPub=, =withSub=, =withPush= and
+      =withPull=. =subscribe= and =unsubscribe= change a subscriber's topics later on.
+
+      #+begin_src haskell
+      module Main (main) where
+
+      import Data.Flow.Zio
+      import Data.Flow.Zio.Socket
+
+      main :: IO ()
+      main = withRouter "tcp://127.0.0.1:5555" loop
+       where
+        loop router = do
+          received <- receive router
+          case received of
+            Right (who, msg) -> do
+              putStrLn (displayUniqueID who <> ": " <> show msg)
+              send router (who, Ack)
+              -- send router Ack   does not compile: an Ack for whom?
+            Left why -> putStrLn ("skipped: " <> why)
+          loop router
+      #+end_src
+
+      + A socket belongs to one thread. =waitReadable= waits for a message for a
+        limited time, so that one thread can do other things too.
+      + =tcp://= and =ipc://= work. =inproc://= does not yet, because each socket has a
+        ZeroMQ context of its own.
+      + There is no encryption and no password. Over =tcp=, keep to a network you trust.
+
+  *** Identities
+
+      ZeroMQ wants 1 to 255 bytes, the first of them not zero. =uniqueIDFromString=
+      makes a =UniqueID= from text, and =mkUniqueID= from any bytes, such as a UUID.
+      Both say what is wrong if it breaks the rules. Give each dealer its own.
+
+      The router skips, and reports, dealers that never set one.
+
+  ** From other languages
+
+     A dealer is a ZeroMQ =DEALER= socket with its identity set. A message is one or
+     more frames:
+
+     | Message | Frames                                          |
+     |---------+-------------------------------------------------|
+     | =Hello=   | =HELLO=                                           |
+     | =Start=   | =START=                                           |
+     | =Ack=     | =ACK=                                             |
+     | =Data=    | =DATA=, a sequence number in CBOR, and the payload |
+
+     In Python, with =pyzmq= and =cbor2=, this is a dealer for the router above:
+
+     #+begin_src python
+     import cbor2
+     import zmq
+
+     dealer = zmq.Context().socket(zmq.DEALER)
+     dealer.setsockopt(zmq.IDENTITY, b"python-1")
+     dealer.connect("tcp://127.0.0.1:5555")
+     dealer.send(b"HELLO")
+
+     count = 0
+     while True:
+         kind, *rest = dealer.recv_multipart()
+         if kind == b"START":
+             payload = cbor2.dumps([count, "some work"])
+             dealer.send_multipart([b"DATA", cbor2.dumps(count), payload])
+             count += 1
+     #+end_src
+
+     =PUSH= and =PULL= use the same frames. =PUB= and =SUB= have the topic as one more
+     frame, in front. So this is a subscriber for the publisher above:
+
+     #+begin_src python
+     import zmq
+
+     sub = zmq.Context().socket(zmq.SUB)
+     sub.setsockopt(zmq.SUBSCRIBE, b"deck/keys")
+     sub.connect("tcp://127.0.0.1:5558")
+
+     while True:
+         topic, kind, number, payload = sub.recv_multipart()
+         print(topic, payload)
+     #+end_src
+
+  ** Documentation
+
+     Run `$ cabal haddock --open` to generate a reference for the API of the project.
+
+  ** Playground
+
+     These are built in this repository, but not when you install the package, unless
+     you give cabal =-fplayground=.
+
+     Run any of these with `$ cabal run <name> -- <args>`. Start the
+     first program of each pair in one terminal, the second in another.
+
+  *** Data.Flow.Zio dealer and router
+
+      | Program    | Arguments             | Notes                          |
+      |------------+-----------------------+--------------------------------|
+      | =zio-router= | =[endpoint]=            | default =tcp://*:5555=           |
+      | =zio-dealer= | =<uniqueID> [endpoint]= | run several with different IDs |
+
+      The dealers stream =Payload=s of simulated data, in CBOR; the
+      router decodes and prints them.
+
+  *** Data.Flow.Zio pub/sub and push/pull
+
+      | Program  | Arguments              | Notes                                  |
+      |----------+------------------------+----------------------------------------|
+      | =zio-pub=  | =[endpoint]=             | default =tcp://*:5558=                   |
+      | =zio-sub=  | =[<topic> [<endpoint>]]= | =wave/sin=, =wave/cos=, or all by default  |
+      | =zio-push= | =[endpoint]=             | default =tcp://*:5559=                   |
+      | =zio-pull= | =[endpoint]=             | run several, and they share the work   |
+
+  *** Raw ZeroMQ experiments
+
+      | Program         | Arguments              | Pairs with      |
+      |-----------------+------------------------+-----------------|
+      | =zmq-router=      |                        | =zmq-dealer=      |
+      | =zmq-dealer=      | =<uniqueID>=             | =zmq-router=      |
+      | =zmq-pair-server= |                        | =zmq-pair-client= |
+      | =zmq-pair-client= |                        | =zmq-pair-server= |
+      | =zmq-prompt=      | =<address> <username>=   | =zmq-display=     |
+      | =zmq-display=     | =<address> [<address>…]= | =zmq-prompt=      |
+
+      Chat example: `zmq-prompt tcp://*:5556 fred` and
+      `zmq-display tcp://localhost:5556`.
+
+  *** Performance tests
+
+      | Program        | Arguments                                |
+      |----------------+------------------------------------------|
+      | =zmq-local-lat=  | =<bind-to> <message-size> <roundtrips>=    |
+      | =zmq-remote-lat= | =<connect-to> <message-size> <roundtrips>= |
+      | =zmq-local-thr=  | =<bind-to> <message-size> <count>=         |
+      | =zmq-remote-thr= | =<connect-to> <message-size> <count>=      |
+
+      For example, `zmq-local-thr tcp://*:5557 1024 100000`, then
+      `zmq-remote-thr tcp://localhost:5557 1024 100000`.
+  ** Roadmap
+     + Message Typing
+     + More supported message modes
+     + Integration with PowerDeck (its plugins use it now) and Music
+        The idea here is to have an IPC that is both OS- and language-agnostic.
+description-type: text
+hash: 6521ab3aa1644662a43f84c55be1d7475785bed1ce81f34e09c08789a296047e
+homepage: https://github.com/flajann2/postillon
+latest: 0.2.0.0
+license-name: MIT
+maintainer: eltoro@atomlogik.de
+synopsis: Data flow over ZeroMQ (Data.Flow)
+test-bench-deps:
+  base: '>=4.17 && <4.23'
+  bytestring: '>=0.11 && <0.13'
+  postillon: '>=0'
+  serialise: '>=0.2.6 && <0.3'
+  zeromq4-haskell: '>=0.8 && <0.9'
