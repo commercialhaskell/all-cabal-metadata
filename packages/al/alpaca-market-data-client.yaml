@@ -1,0 +1,469 @@
+all-versions:
+- 0.1.0.0
+author: Marek Dudek
+basic-deps:
+  aeson: '>=2.2 && <2.3'
+  alpaca-market-data-api: ==0.1.0.0
+  base: '>=4.20 && <4.21'
+  bytestring: '>=0.12 && <0.13'
+  containers: '>=0.7 && <0.8'
+  crypton-connection: '>=0.4.6 && <0.5'
+  http-client: '>=0.7.19 && <0.8'
+  http-client-tls: '>=0.4 && <0.5'
+  http-types: '>=0.12 && <0.13'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.13'
+  tls: '>=2.6.5 && <2.8'
+  transformers: '>=0.6 && <0.7'
+  websockets: '>=0.13 && <0.14'
+  zlib: '>=0.7.1.1 && <0.8'
+changelog: |
+  # 0.1.0.0 (unreleased)
+
+  - Execute and replay Basic indicative options, news and Kalshi WebSockets through the typed session. Indicative options use binary MessagePack controls, commands and data with nanosecond timestamps.
+  - Apply Basic subscription validation to the legacy minute-bar entry points. Validate REST and SSE response framing before accepting complete bodies.
+  - Stream corporate action mutations over authenticated HTTPS with `streamCorporateActions` and replay synthetic chunks with `replayCorporateActions`. Resume after successful callbacks, suppress inclusive duplicates and share a separate opening budget. Link network consumers with `-threaded`.
+  - Execute and replay all 11 event contract GETs and the corporate actions REST query through `EventCall`, `fetchEvent`, `replayEvent` and `replayEventWithTargets`. Share the existing REST budget and transport bounds.
+  - Execute and replay all 19 crypto, option, news and screener GETs through `BasicCall`, `fetchBasic`, `replayBasic` and `replayBasicWithTargets`. Share pacing, transport limits and errors with stocks and historical bars.
+  - Execute and replay all 18 US stock REST GETs through `StockCall`, `fetchStock`, `replayStock` and `replayStockWithTargets`. Keep the original `fetchBars` interface and share its budget, transport bounds and status handling.
+  - Pace all history pages and concurrent callers at 180 requests per rolling minute by default. Share a configurable `HistoryBudget` across clients and respect tighter server quotas without automatic retries.
+  - Read the final HTTP response after interim replies, cap encoded history targets at 64 KiB and redact request diagnostics. Enforce the 8 MiB response limit across all gzip members and on the encoded body.
+  - Group the public history request, reply, error and quota types in `Alpaca.Client.History.Types`. The existing `Alpaca.Client` and `Alpaca.Client.History` imports still work.
+  - Use the `alpaca-market-data-client` and `alpaca-market-data-api` package names with the same Haskell imports.
+  - Require `-threaded` for executables calling `streamBars`. A valid request on the default runtime returns `Left StreamRequiresThreadedRuntime` before connecting. Replay works with either runtime.
+  - Initiate a normal WebSocket Close on `Stop` and bound the wait for a peer reply.
+  - Read historical stock and crypto bars, follow opaque page tokens and replay HTTP replies.
+  - Execute typed Basic stock and crypto WebSocket subscriptions, including incremental changes, automatic stock trade events and bounded reconnects with visible gaps.
+  - Consume acknowledged WebSocket minute bars and report possible data gaps on reconnect.
+changelog-type: markdown
+description: |
+  # alpaca-market-data-client
+
+  Read US stock, crypto, option and event contract data, look up corporate
+  actions, search news, run screeners and stream minute bars and corporate
+  action changes in Haskell. This package runs REST, WebSocket and
+  server-sent event (SSE) sessions. It reuses the wire types and decoders in
+  [alpaca-market-data-api](https://hackage.haskell.org/package/alpaca-market-data-api-0.1.0.0).
+  Existing `Alpaca.Client` imports still work. **Link your executable with
+  `-threaded` to call `streamMarketData`, `streamBars` or `streamCorporateActions`.** Offline
+  replay works with either runtime.
+
+  ## Build and test
+
+  Use GHC 9.10.3 and Stack 3.11.1 (LTS 24.67, bundled Hpack 0.39.6).
+  Both `stack.yaml` and `cabal.project` expect a local sibling named
+  `alpaca-market-data-api` at version 0.1.0.0. The Stack lock covers the
+  snapshot and extra dependencies. It cannot pin a local directory.
+
+  Use the exact API revision below, including when building from an unpacked
+  Client archive. To create the sibling, set `API_REPO` to the path of a
+  local API clone containing that commit. Run these commands from the Client
+  directory with an unused destination.
+
+  ```sh
+  api_rev=a1d5d9f7688f0744b4ca675d29ccab72d5c8f0e7
+  mkdir ../alpaca-market-data-api &&
+    git -C "$API_REPO" archive "$api_rev" | tar -xf - -C ../alpaca-market-data-api
+  ```
+
+  Run the following from the Client directory. Stack may fetch missing build
+  inputs. For offline Cabal tests, populate the local package index and
+  dependency cache first. The tests use synthetic data and require no account
+  or live service.
+
+  ```sh
+  stack test --lock-file error-on-write --ghc-options=-Werror
+  cabal test all --offline --enable-tests --ghc-options=-Werror
+  sh scripts/check-runtimes.sh
+  cabal check
+  cabal sdist --ignore-project
+  ```
+
+  The runtime checks need Linux with unprivileged user and network namespaces,
+  `unshare`, `ip`, a GNU-compatible linker with `--wrap`, Python 3.9+ with
+  SSL and the OpenSSL CLI (1.1.1+). Run the locked Stack build first to
+  populate the cache. The wrapper brings up only loopback and checks the
+  interface list before starting the consumers or peers. The history check links
+  [a public consumer](#packaged-runtime-checks) against a local TLS peer.
+  It exercises [18 US stock GETs](#packaged-runtime-checks), [19 crypto,
+  option, news and screener GETs](#packaged-runtime-checks), [12 event contract
+  and corporate action GETs](#packaged-runtime-checks) and the original stock
+  and crypto bars interface. The peer checks encoded targets, headers,
+  pacing, interim responses, failures, cancellation and response bounds.
+  Allow 15 seconds for each stalled-body timeout case.
+  The WebSocket check links a separate
+  [consumer](#packaged-runtime-checks) twice. A test-only linker wrapper directs
+  the streaming host to a loopback TLS peer. Only the child process trusts
+  the temporary certificate. The check verifies validation and replay on
+  both runtimes, refusal before network access on the default runtime, and
+  early stop, callback exceptions and socket cleanup on the threaded runtime.
+  The peer checks the WebSocket Close frame, TLS shutdown and TCP EOF. One
+  case deliberately withholds the Close reply. The
+  [SSE peer](#packaged-runtime-checks) verifies the streaming host,
+  authentication, filters, all 16 variants, throttling, recovery and release.
+
+  ## Link a downstream executable
+
+  Place the application alongside the two package directories. If you have
+  the source archives, run these commands from their directory to create
+  the sibling names used by the application project.
+
+  ```sh
+  mkdir alpaca-market-data-api alpaca-market-data-client
+  tar -xzf alpaca-market-data-api-0.1.0.0.tar.gz --strip-components=1 -C alpaca-market-data-api
+  tar -xzf alpaca-market-data-client-0.1.0.0.tar.gz --strip-components=1 -C alpaca-market-data-client
+  ```
+
+  Set the paths in the application's `cabal.project` as follows.
+
+  ```cabal
+  packages: . ../alpaca-market-data-api ../alpaca-market-data-client
+  ```
+
+  Put `-threaded` on the **executable** in its Cabal file. When invoking
+  GHC directly, use the same flag at link time.
+
+  ```cabal
+  executable bars
+    main-is: Main.hs
+    default-language: Haskell2010
+    build-depends: base, alpaca-market-data-api == 0.1.0.0, alpaca-market-data-client == 0.1.0.0
+    ghc-options: -threaded
+  ```
+
+  ## Read event contracts and corporate actions
+
+  Choose an [event call](#packaged-guides) and pass it to `fetchEvent` with
+  a shared authenticated client. This example requests up to two pages of
+  events with nested contracts. Only `readEvents` uses HTTPS.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  module EventExample where
+
+  import Alpaca.Client
+  import Alpaca.MarketData.EventContracts
+
+  events :: EventCall [CatalogPage Event]
+  events = ListEventContractEvents 2 defaultEvents
+    { catalogExchanges = [Kalshi], catalogLimit = Just 100
+    , catalogFilters = EventFilters [] Nothing (Just True) }
+
+  readEvents :: HistoryClient -> IO (Either HistoryError [CatalogPage Event])
+  readEvents client = fetchEvent client events
+
+  emptyEvents :: Either HistoryError [CatalogPage Event]
+  emptyEvents = replayEvent
+    [HistoryReply 200 [] "{\"events\":[],\"next_page_token\":null}"] events
+  ```
+
+  For corporate actions, import `Alpaca.MarketData.CorporateActions` and
+  start with `GetCorporateActions 1 defaultActionQuery`. Select processing
+  dates with `ByFilters` or supply a nonempty UUID list with `ByIds`.
+  To observe changes as they arrive, open a separate SSE session.
+
+  ## Stream corporate actions
+
+  Share an `ActionClient` created with `newActionClient credentials`. The
+  following example waits for a US dividend change and allows two reconnects.
+  Supply a function that commits the event and its ID together. Pass
+  `Nothing` on first use and the saved ID on restart.
+
+  ```haskell
+  module DividendExample where
+
+  import Alpaca.Client
+  import Alpaca.MarketData.CorporateActions
+  import Alpaca.Streaming.CorporateActions
+
+  watch :: ActionClient -> Maybe EventId -> (EventId -> ActionEvent -> IO ())
+        -> IO ActionResult
+  watch client saved commit =
+    streamCorporateActions client selection saved 2 $ \notice ->
+      case notice of
+        ActionOpened _ -> pure Continue
+        ActionGap _ _ -> putStrLn "Check for missing changes" >> pure Continue
+        ActionReceived event -> commit (eventId event) event >> pure Stop
+    where
+      selection = liveActions
+        { streamTypes = [CashDividendType], streamRegion = Just US }
+  ```
+
+  Inspect `actionOutcome` and `actionCheckpoint` on return. See
+  [SSE delivery and recovery](#packaged-guides)
+  for inclusive windows, retries, limits and offline replay.
+
+  ## Read crypto, options, news and screeners
+
+  Choose a [Basic call](#packaged-guides) and pass it to `fetchBasic` or
+  `replayBasic`. Use `newHistoryClient (Just credentials)` for all families.
+  Only historical crypto bars, quotes and trades also accept an anonymous
+  client. This example selects the indicative option feed and allows up to
+  two pages, each with a separate quota turn. Only `readChain` uses HTTPS.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  module ChainExample where
+
+  import Alpaca.Client
+  import Alpaca.MarketData.Options
+
+  chain :: BasicCall [OptionSnapshots]
+  chain = GetOptionChain 2 "AAPL"
+    defaultSnapshotQuery { snapshotFeed = Just Indicative, snapshotLimit = Just 50 }
+    defaultChainFilters { chainType = Just Call }
+
+  readChain :: HistoryClient -> IO (Either HistoryError [OptionSnapshots])
+  readChain client = fetchBasic client chain
+
+  emptyChain :: Either HistoryError [OptionSnapshots]
+  emptyChain = replayBasic
+    [HistoryReply 200 [] "{\"snapshots\":{},\"next_page_token\":null}"] chain
+  ```
+
+  For fractional crypto volumes and required bar statistics, use
+  `GetCryptoBars` with a `HistoryQuery` from `Alpaca.MarketData.Common`.
+  The original `CryptoBars` still takes a `MarketQuery` and returns the
+  shared `BarsPage` format via `fetchBars`.
+
+  ## Read US stock data
+
+  Choose a [stock call](#packaged-guides) and pass it to `fetchStock` with
+  a shared `HistoryClient` created with `Just credentials`. Each constructor
+  fixes the result type. For example, this module defines a two-page trade
+  request and an offline replay. Only `readTrades` uses the network.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  module StockExample where
+
+  import Alpaca.Client
+  import Alpaca.MarketData.Stocks
+
+  trades :: StockCall [StockPage StockTrade]
+  trades = GetStockTrades 2 ["AAPL","MSFT"] defaultStockHistory
+    { stockFeed = Just Iex, stockAsOf = Just NoMapping
+    , stockCurrency = Just "USD", stockLimit = Just 100 }
+
+  readTrades :: HistoryClient -> IO (Either HistoryError [StockPage StockTrade])
+  readTrades client = fetchStock client trades
+
+  emptyTrades :: Either HistoryError [StockPage StockTrade]
+  emptyTrades = replayStock
+    [HistoryReply 200 [] "{\"trades\":{},\"next_page_token\":null}"] trades
+  ```
+
+  For a single symbol use `GetStockTradeSingle` and inspect
+  `singlePageRows`. For one latest quote, use
+  `GetStockLatestQuoteSingle "AAPL" (LatestOptions (Just (Latest Iex)) Nothing)`.
+  The original `StockBars` and `fetchBars` still use the multi-asset
+  `BarsPage` type. Choose `GetStockBars` for stock-specific fields, currency,
+  date-only bounds and symbol mapping.
+
+  ## Read historical bars
+
+  This `Main.hs` replays an empty crypto page by default. Only passing
+  `--live` makes public crypto requests (at most two pages).
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  module Main where
+
+  import Alpaca.Client
+  import Alpaca.MarketData.Common
+  import Alpaca.MarketData.Crypto (CryptoLocation (Us))
+  import System.Environment (getArgs)
+
+  main :: IO ()
+  main = do
+    let query = MarketQuery ["BTC/USD"] Nothing Nothing (Just 2) (Just Asc) Nothing
+        request = CryptoBars Us query (Minutes 1)
+        page = HistoryReply 200 [] "{\"bars\":{},\"next_page_token\":null}"
+    args <- getArgs
+    result <- case args of
+      [] -> pure (replayBars [page] 2 request)
+      ["--live"] -> do
+        client <- newHistoryClient Nothing
+        fetchBars client 2 request
+      _ -> fail "Usage: bars [--live]"
+    case result of
+      Left problem -> print problem
+      Right pages -> mapM_ (print . symbolPageData . unBarsPage) pages
+  ```
+
+  Share a client between calls. For stocks, pass `Just credentials` to
+  `newHistoryClient` and use `StockBars` with the desired timeframe, adjustments
+  and feed. The provider sorts by symbol, then time. A page may contain a
+  single symbol or even be empty. The next token determines whether to continue.
+  The maximum number of pages is a caller budget. A final page with a token
+  can be resumed with `nextMarketPage` and the original filters.
+
+  A failed request returns a typed error for the whole call. The Client only
+  sends HTTPS GETs to the Alpaca data host, skips up to 16 informational
+  responses and refuses redirects and protocol upgrades. The
+  Client caps the encoded path and query together at 64 KiB, including any
+  cursor. Each successful page has an 8 MiB body limit, applied to both
+  encoded and decoded data. The Client accepts identity and gzip encoding
+  and checks all gzip members. The 15 second transport deadline starts
+  after admission and includes reading the body. Apply an outer timeout to
+  bound queueing and the entire traversal. `replayBars` uses
+  the same pagination logic without sleeping or spending quota. Keep the
+  targets from `replayBarsWithTargets` private because they contain cursors.
+
+  ## Share the REST request budget
+
+  `newHistoryClient` gives all callers on that client one budget of **180
+  requests per rolling minute**, leaving headroom below the [Basic historical
+  allowance of 200](https://docs.alpaca.markets/us/docs/about-market-data-api).
+  Every `fetchStock`, `fetchBasic`, `fetchEvent` and `fetchBars` request,
+  including a continuation or an explicit retry, needs a turn. This also
+  covers latest values, metadata, snapshots, catalogs, news and screeners.
+  To choose a positive ceiling or share one allowance across several clients
+  in a process, pass the same budget to each. This example can be added to
+  the module above.
+
+  ```haskell
+  readers :: Credentials -> IO (HistoryClient, HistoryClient)
+  readers credentials = do
+    result <- newHistoryBudget 120
+    case result of
+      Left problem -> fail (show problem)
+      Right budget -> do
+        stocks <- newHistoryClientWithBudget budget (Just credentials)
+        crypto <- newHistoryClientWithBudget budget Nothing
+        pure (stocks, crypto)
+  ```
+
+  Independent budgets and separate processes cannot see one another's
+  traffic or cooldowns. Route requests through one worker per account, or
+  partition the allowance (for example two workers at 80 each), reserve
+  capacity for other applications and coordinate server cooldowns externally.
+
+  Like the [SEC EDGAR scheduler](https://github.com/black-belt-badger/sec-edgar-client/blob/1ae33226e5fd7594c8b24bf90f2fd7915aaf0273/internal/SEC/Edgar/Client/Internal.hs),
+  this scheduler uses a monotonic clock, interruptible waits and no transparent
+  HTTP retries. EDGAR spaces transport starts. Here the next wait begins at
+  final headers or a failed attempt, so the next caller sees server feedback
+  before starting. Body reads can overlap. Cancellation while queued costs
+  nothing. An attempt that has begun still counts even if cancelled.
+
+  - A lower positive `X-RateLimit-Limit` tightens the rolling ceiling for
+    the life of the budget. The Client also debits `X-RateLimit-Remaining`
+    across calls, even when subsequent responses omit headers.
+  - Zero remaining, a zero limit or HTTP 429 pauses future attempts.
+    `X-RateLimit-Reset` is an absolute Unix second. The Client uses the
+    server's `Date` when available to account for clock skew, otherwise
+    local wall time. It then waits using monotonic time. Missing, invalid,
+    stale or implausible resets (over a day ahead) fall back to one minute.
+    A later `Retry-After` on 429 or 503 can extend the wait up to a day.
+  - Both success and failure headers count. HTTP 429 returns
+    `RateLimited` with the parsed fields immediately. `HistoryStatus 401`
+    and `HistoryStatus 403` remain distinct. Check credentials and feed
+    access before trying again. Bound any retries in the application.
+
+  ## Subscribe to Basic market data
+
+  Use [the typed WebSocket session](#packaged-guides) to subscribe to
+  Basic US stock, crypto, indicative options, news and Kalshi channels.
+  Change subscriptions while connected and handle acknowledgements, data
+  and gaps. Use `streamBars` for the original minute-bar interface.
+
+  WebSocket limits are separate from the REST budget. Basic allows 30 stock
+  symbols and 200 explicit option quote symbols. Many accounts allow only one
+  connection per user per endpoint, including sessions in other applications.
+  Reuse sessions. WebSocket 405
+  and 406 indicate symbol and connection limits respectively. Neither spends
+  a history turn. The Demo uses two IEX symbols for stock history and one
+  FAKEPACA symbol in test-stream mode. The separate corporate-actions SSE
+  opening quota also falls outside this history scheduler.
+
+  Use `mkCredentials` with a key ID and secret supplied by your application.
+  For the minute-bar convenience interface, choose `StockIex`, `CryptoUs`
+  or `StreamTest` and pass explicit symbols.
+  Even the test feed uses an authenticated network connection. For example,
+  the following function can be added to the module above.
+
+  ```haskell
+  listen :: Credentials -> IO (Either StreamFailure ())
+  listen credentials =
+    streamBars credentials StreamTest ["FAKEPACA"] 1 $ \event ->
+      case event of
+        Subscribed -> putStrLn "Subscribed" >> pure Continue
+        PossibleGap -> putStrLn "Check for missing bars" >> pure Continue
+        MinuteBarReceived bar -> print bar >> pure Stop
+  ```
+
+  An invalid subscription or reconnect budget returns `Left InvalidStreamRequest`.
+  On a valid request, an executable linked without `-threaded` returns
+  `Left StreamRequiresThreadedRuntime` before DNS, socket creation or callbacks.
+  Relink the executable with `-threaded`. The locked TLS library uses
+  `registerDelay` during connection shutdown, even on a normal stop.
+
+  The client authenticates and waits for a matching acknowledgement on each
+  connection. Callbacks run synchronously. Return `Stop` on `Subscribed` or
+  any bar to close the connection and return `Right ()` without further
+  callbacks or reconnects. On a normal stop the client sends a WebSocket
+  Close (1000), allowing one second for the handshake before releasing TLS.
+  Messages arriving during shutdown do not reach the callback. Exceptions
+  from your callback propagate to you.
+  On disconnect or timeout, `PossibleGap` tells the application to consider
+  backfilling. A budget of 0 to 5 reconnects controls exponential backoff.
+  A rejected subscription, malformed frame or unexpected symbol ends the call.
+  The client leaves persistence, duplicate handling and historical backfill to
+  the application. `replayStream` accepts one list of frames per connection.
+
+  [Alpaca historical bars](https://docs.alpaca.markets/us/reference/stockbars)
+  and [WebSocket protocol](https://docs.alpaca.markets/us/docs/streaming-market-data).
+
+  MIT licensed. Marek Dudek directed the project. OpenAI Codex wrote the initial implementation.
+
+  ## Verification
+
+  Edit `package.yaml` and regenerate `alpaca-market-data-client.cabal` with
+  Hpack 0.39.6. CI checks package metadata and archive creation while the
+  Client is private. Run the full checks locally with the pinned sibling.
+  When the Client is public, CI also runs the locked tests and all packaged
+  runtime checks. That job requires the API to be publicly readable at the
+  pin above. The Client repository token cannot read a private sibling.
+
+  ## Files in the source distribution
+
+  On Hackage, open **Downloads → browse** to view the files at the paths below.
+  The same paths are available in the unpacked source archive.
+
+  ### Packaged guides
+
+  - `docs/BASIC-REST.md`
+  - `docs/EVENTS.md`
+  - `docs/US-STOCKS.md`
+  - `docs/WEBSOCKETS.md`
+
+  In `docs/EVENTS.md`, see **Stream corporate actions** for SSE delivery and recovery.
+
+  ### Packaged runtime checks
+
+  - `scripts/check-actions-runtime.py`
+  - `test/runtime/Basic.hs`
+  - `test/runtime/Events.hs`
+  - `test/runtime/History.hs`
+  - `test/runtime/Main.hs`
+  - `test/runtime/Stocks.hs`
+description-type: markdown
+hash: b0a2be1548605caba4b5c645b5d31e23ad3b7efc875cabbba7a300d29d1a2247
+homepage: https://github.com/black-belt-badger/alpaca-market-data-client#readme
+latest: 0.1.0.0
+license-name: MIT
+maintainer: Marek Dudek <marek.dudek@gmail.com>
+synopsis: Read and stream Alpaca market data and corporate actions
+test-bench-deps:
+  aeson: '>=2.2 && <2.3'
+  alpaca-market-data-api: ==0.1.0.0
+  alpaca-market-data-client: '>=0'
+  async: '>=2.2 && <2.3'
+  base: '>=4.20 && <4.21'
+  bytestring: '>=0.12 && <0.13'
+  containers: '>=0.7 && <0.8'
+  hspec: '>=2.11 && <2.12'
+  http-client: '>=0.7.19 && <0.8'
+  http-types: '>=0.12 && <0.13'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.13'

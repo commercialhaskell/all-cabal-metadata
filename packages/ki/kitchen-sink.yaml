@@ -3,6 +3,7 @@ all-versions:
 - 0.2.0.0
 - 0.3.0.0
 - 0.4.0.0
+- 0.5.0.0
 author: Lucas DiCioccio
 basic-deps:
   acme-not-a-joke: '>=0.3 && <0.4'
@@ -61,6 +62,110 @@ basic-deps:
   warp-tls: '>=3.4.13 && <3.5'
   xml-conduit: '>=1.10.1 && <1.11'
 changelog: |
+  # 0.5.0.0
+
+  **A security release: upgrade if a page of your site requires a sign-in**
+  (`"auth":"required"` in its `=base:build-info.json`). See "Security" below, also
+  for what to do besides upgrading.
+
+  A major version per the PVP: `parseAuthPolicy` returns an `Either`, and the
+  `HashPassword` action holds a `Maybe`, so code that uses them must be adapted.
+  A site without an `auth` key, in a page or in `kitchen-sink.json`, needs no
+  change; the others may be refused where they were accepted, see "Changed".
+
+  ## Security
+
+  - **Data of the pages that require a sign-in was public.**
+    - *Affected versions*: 0.1.0.0, 0.2.0.0, 0.3.0.0 and 0.4.0.0, that is every
+      earlier release: the sign-in and `serve --dynamic` are both in the first one.
+    - *Who is affected*: sites with a page whose build-info section has
+      `"auth":"required"`, whether they use `serve` (with or without `--dynamic`),
+      `produce` or `multisite`. Sites without such a page are not.
+    - *What was exposed*, to anybody, without signing in: every dataset of the page
+      but the `.sql` ones, under `/raw/data/`; the output of its generators, under
+      `/gen/out/`; its title, summary, topics and file names, in the listings and
+      in `/json/*.json`. Its `.sql` queries, their results and the rendered page
+      were not: they still asked for a sign-in. But a page with `"auth":"required"`
+      and no `route` was published in full, as if the key were not there.
+    - *Now*: nothing of such a page is published any more, by `serve`, `produce` or
+      `multisite`, and its generators no longer run. Without a `route`, it is an
+      error.
+    - *What to do*:
+      1. upgrade, and restart the daemon;
+      2. delete the output of earlier `produce` runs, on the web server too (and in
+         any cache or CDN before it): `produce` does not delete what an earlier
+         version wrote;
+      3. consider what these files held as disclosed, and change any password, key
+         or token among it;
+      4. change the `cookieSecret` if it is short, easy to guess or a placeholder,
+         and both the `cookieSecret` and the passwords if the configuration file
+         was published (next point).
+  - The configuration file given with `--ksFile` is no longer published under
+    `/raw/` when it is inside `--srcDir`. Nor is any other `.json` file with an
+    `auth.cookieSecret`; a warning names it.
+  - `?user_id=` in the query string no longer sets the `:user_id` parameter of a
+    dynamic page: it is the signed-in user, or `NULL`.
+  - The error page of a dynamic page no longer shows the reason (SQL, path of the
+    database, configuration); the log has it.
+  - The session of a user removed from the configuration ends when the daemon is
+    restarted, instead of lasting up to 24 hours.
+  - The answers of a page that requires a sign-in carry `Cache-Control: no-store`.
+
+  ## Added
+
+  - Podman image: a periodic pull. With `KS_GIT_PULL_INTERVAL` set (e.g. `5m`),
+    the container reruns `ks-site-sync` on that period, as a supervised
+    process; `serve` picks the new files up by itself. `ks-site-sync` now logs
+    each update with the new commit (`updated <old> -> <new>: <subject>`),
+    keeps the checkout as it was when the fetch fails or takes longer than
+    `KS_GIT_FETCH_TIMEOUT` (default `5m`), touches no file when there is no new
+    commit, has `serve` reload after a commit that only deletes files, and never
+    runs twice at once (a lock shared with the refresh hook).
+  - `hashpassword` without `--password` asks for the password on the terminal
+    (not shown), or reads it from the first line of the standard input, so that it
+    need not be a command-line argument. `--password` still works.
+
+  ## Changed
+
+  Sites without an `auth` key in a build-info section, nor in `kitchen-sink.json`,
+  are not affected. The others may be refused where they were accepted:
+
+  - `serve --dynamic` does not start with an `auth.cookieSecret` that is blank,
+    shorter than 16 characters, or a `<placeholder>`. A new secret ends the running
+    sessions.
+  - The value of `auth` in a build-info section must be `"public"` or
+    `"required"`; any other one used to mean public without a warning, and is now
+    an error with the name of the file, for every command. `"auth":"required"` on
+    a page without a `route` (which was published for everybody), or in a
+    build-info section that cannot be read, is an error too. During a live reload,
+    such an error keeps the previous version of the site.
+  - Library: `AuthPolicy` and `parseAuthPolicy` moved to the new
+    `KitchenSink.Core.Access` (still exported by `KitchenSink.Engine.Auth`), and
+    `parseAuthPolicy` returns an `Either`; `SiteLoader` gains `loadSiteExcept` and
+    `Auth` gains `checkAuthConfig`; the `HashPassword` action holds a `Maybe`.
+
+  ## Fixed
+
+  - Sign-in: a user name with a `|` gets a working session; a cookie or an
+    `Authorization` header that is not valid UTF-8 is ignored (a `401` on a
+    protected page) instead of causing a `500`.
+  - `init` writes the current `navigation.css`: the styles of the site menu and
+    footer (`menu` and `footer` in `kitchen-sink.json`) were missing from it.
+    A site initialized earlier keeps its file: copy the rules from
+    `scaffolding/css/navigation.css`.
+  - A dynamic page (`"layout":"dynamic"`) with a topic made `produce` fail, and
+    `serve` answer 500, on the atom feed of that topic
+    (`UnsupportedConversionFormat TramajDoc`). Its topics, hashtags and glossary
+    terms also put links to a `.html` page that does not exist in the index, the
+    topic, hashtag and glossary pages, the previous/next arrows of articles and
+    `/json/topicsgraph.json`. Dynamic pages are now left out of all of these, with
+    or without `--dynamic`: they have no static address. A topic or a hashtag that
+    only dynamic pages have no longer gets a page and a feed. Their public
+    datasets, generated files and `/json/` and `/text/` renderings are unchanged.
+  - A site with a hashtags page and no topics page had no hashtag feeds
+    (`/hashtags/<tag>.atom`), although its hashtag pages announce them. Sites with
+    a topics page are unchanged.
+
   # 0.4.0.0
 
   A major version per the PVP: exposed records gain fields (`AcmeOptions`,
@@ -335,9 +440,9 @@ description: |
 
   BSD-3-Clause. See `LICENSE`.
 description-type: markdown
-hash: bc800361e8295259dcb3d4039e78bb7f889480ea7926b3489737affd461024c8
+hash: 724a7d4dfe263e89ede01f379721ba3db41e12f4121b49f06978e0e07be11d9a
 homepage: https://kitchensink-tech.github.io/
-latest: 0.4.0.0
+latest: 0.5.0.0
 license-name: BSD-3-Clause
 maintainer: lucas@dicioccio.fr
 synopsis: Static-site generator, dev server and API gateway
