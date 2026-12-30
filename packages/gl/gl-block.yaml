@@ -1,12 +1,22 @@
 all-versions:
 - '1.0'
 - '1.1'
+- '1.2'
 author: IC Rainbow
 basic-deps:
-  base: '>=4.7 && <5'
+  base: '>=4.14 && <5'
   half: '>=0'
   ptrdiff: '>=0'
 changelog: |
+  ## 1.2
+
+  - Add `std140Stride` and `std430Stride`, the distance between array elements in each layout.
+  - Add `Dense scalar scalarCount a`, the layout of types that are stored as one contiguous run of scalars, like tiles and convolution kernels.
+    Shaders see them as arrays of 4-component vectors.
+  - Add `layoutVia`, `readVia` and `writeVia` to define `Block` instances through another type with the same representation.
+  - Add `Strided140` and `Strided430`, array elements for containers of `Storable` values. Their `sizeOf` is the array stride.
+  - Raise the lower bound of `base` to 4.14 (GHC 8.10).
+
   ## 1.1
 
   - Fix gsizeOf140 for M1 C.
@@ -54,7 +64,7 @@ description: |
     }
     deriving stock (Eq, Ord, Show, Generic)
     deriving anyclass Block
-    deriving Storable via (Std140 VertexAttrs) -- With comfy padding
+    deriving Storable via (Std140 SceneUniform) -- With comfy padding
 
   -- | Shader buffer objects are less vacuous, but the rules are specific to the domain.
   data Material = Material
@@ -64,8 +74,92 @@ description: |
     }
     deriving stock (Eq, Ord, Show, Generic)
     deriving anyclass Block
-    deriving Storable via (Std430 VertexAttrs) -- Less alignment, less calculations
+    deriving Storable via (Std430 Material) -- Less alignment, less calculations
   ```
+
+  ### Newtypes
+
+  Deriving `Block` for a newtype through `Generic` gives it the layout of a structure with one member.
+  Use `layoutVia`, `readVia` and `writeVia` to keep the layout of the wrapped type:
+
+  ```haskell
+  newtype Seconds = Seconds Float
+
+  instance Block Seconds where
+    type PackedSize Seconds = PackedSize Float
+    isStruct = layoutVia @Float isStruct
+    alignment140 = layoutVia @Float alignment140
+    sizeOf140 = layoutVia @Float sizeOf140
+    read140 = readVia @Float read140
+    write140 = writeVia @Float write140
+    alignment430 = layoutVia @Float alignment430
+    sizeOf430 = layoutVia @Float sizeOf430
+    read430 = readVia @Float read430
+    write430 = writeVia @Float write430
+    readPacked = readVia @Float readPacked
+    writePacked = writeVia @Float writePacked
+  ```
+
+  The instance needs `TypeApplications`, `TypeFamilies` and `UndecidableInstances`.
+  `deriving newtype` doesn't work for `Block`.
+
+  ### Tiles
+
+  `Dense scalar scalarCount a` is the layout of a type that keeps all its scalars in one contiguous run.
+  Small tiles, lookup tables and convolution kernels are good candidates.
+  Their contents get copied in one go instead of element by element.
+
+  ```haskell
+  newtype Kernel = Kernel (Storable.Vector Float) -- 32 rows of 32 floats
+
+  instance Storable Kernel -- Takes exactly 32 * 32 * 4 bytes
+
+  type KernelLayout = Dense Float (32 * 32) Kernel
+
+  instance Block Kernel where
+    type PackedSize Kernel = PackedSize KernelLayout
+    isStruct = layoutVia @KernelLayout isStruct
+    alignment140 = layoutVia @KernelLayout alignment140
+    -- The other methods follow, like in Seconds
+  ```
+
+  The shader should declare the rows as 4-component vectors:
+
+  ```glsl
+  layout(std430, binding = 0) readonly buffer Kernels {
+    vec4 weights[32][8]; // weights[y][x / 4][x % 4]
+  };
+  ```
+
+  * `scalarCount` counts scalars, not elements. A 32x32 tile of `Vec4` has `32 * 32 * 4` of them.
+  * The scalar count must be divisible by 4. The width of each row must be too, but `Dense` can't see the rows. That check belongs to the tile type.
+  * The `Storable` instance must have no padding. Reading or writing contents of a different size is an error.
+  * A `float weights[1024]` array matches this layout in std430 only when it starts at a multiple of 16. In std140 it takes 16 bytes per element and never matches.
+  * `Half` tiles are declared as `f16vec4`. They are contiguous in std430, but std140 spreads their vectors 16 bytes apart. They take as much space there as `Float` tiles.
+
+  ### Array buffers
+
+  `Strided140 a` and `Strided430 a` are array elements. Their `sizeOf` is the distance to the next element in the shader.
+  Containers of `Storable` values step by `sizeOf`, and with these elements they match the shader's array:
+
+  ```haskell
+  data Cell = Cell { density :: Float, heat :: Float }
+    deriving stock Generic
+    deriving anyclass Block
+
+  cells :: Storable.Vector (Strided430 Cell)
+  ```
+
+  ```glsl
+  struct Cell { float density; float heat; };
+
+  layout(std430, binding = 0) buffer Cells {
+    Cell cells[][8][8]; // cells[z][y][x]
+  };
+  ```
+
+  * Extra dimensions don't change the layout. The elements are contiguous and the last index moves fastest.
+  * `Std140 a` and `Std430 a` are single values, and their size can be smaller than the distance between elements. A `Float` takes 4 bytes in `Std140`, but 16 in `Strided140`. A `vec3` takes 12 bytes in `Std430`, but 16 in `Strided430`.
 
   * [Shader Buffer Memory Layout Info](https://gist.github.com/teoxoy/936891c16c2a3d1c3c5e7204ac6cd76c)
 
@@ -115,14 +209,14 @@ description: |
 
   > Caveat: nested structures have degraded performance.
 description-type: markdown
-hash: b60a3f3746445226f42f7db3ab6ebc4125b7b0e7e960cbb7ce41d285eebd9990
+hash: 39063a04417c13ed64a35ba3e1cedf2cef87121892e6075e0ee85c1851c5152c
 homepage: ''
-latest: '1.1'
+latest: '1.2'
 license-name: (BSD-2-Clause OR Apache-2.0)
 maintainer: ic.rbow@gmail.com
 synopsis: OpenGL standard memory layouts
 test-bench-deps:
-  base: '>=4.7 && <5'
+  base: '>=4.14 && <5'
   gl-block: '>=0'
   half: '>=0'
   ptrdiff: '>=0'
