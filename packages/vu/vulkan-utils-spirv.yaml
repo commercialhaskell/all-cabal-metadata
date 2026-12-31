@@ -1,15 +1,17 @@
 all-versions:
 - 0.1.0.0
+- 0.2.0.0
 author: ''
 basic-deps:
   base: '>=4.16 && <5'
   bytestring: '>=0'
   containers: '>=0'
-  gl-block: '>=0'
+  gl-block: '>=1.2 && <2'
+  half: '>=0'
   ptrdiff: '>=0'
   resourcet: '>=0'
   spirv-enum: '>=0'
-  spirv-reflect-ffi: '>=0'
+  spirv-reflect-ffi: '>=0.4.2'
   spirv-reflect-types: '>=0'
   template-haskell: '>=0'
   text: '>=0'
@@ -17,8 +19,36 @@ basic-deps:
   vector: '>=0'
   vulkan: '>=3.27 && <3.28'
   vulkan-utils: '>=0'
-changelog: ''
-changelog-type: ''
+changelog: |
+  # Change Log
+
+  ## [0.2.0.0] - 2026-12-30
+
+  ### Breaking changes
+  - `geomancyTypeMap` maps 3-component vectors to `Geomancy.Vec3.Packed`,
+    `Geomancy.IVec3.Packed` and `Geomancy.UVec3.Packed`. Shaders place a scalar that
+    follows a `vec3` into its fourth lane, and the padded types were overwriting it.
+    Splice sites have to import these modules qualified. Use `geomancy-0.4` or newer,
+    because `IVec3.Packed` has a wrong layout in older versions.
+  - The splice fails when a block declares offsets or array strides that differ from
+    std140 (uniform buffers) or std430 (storage buffers and push constants).
+    Such records were generated with a wrong layout before.
+  - Fixed-size arrays are offered to a `TypeMap` whole, with their dimensions in
+    `array`. A map that ignores `array` has to return `Nothing` when it isn't empty.
+    Maps made with `mkTypeMap` already do.
+  - `ScalarType` has new constructors for 16-bit scalars.
+  - Type-level signatures store `SigSlots` instead of a list of `SigSlot`.
+
+  ### Changes
+  - Block members can go in any order. Records with a lower-aligned field before a
+    higher-aligned one are no longer refused.
+  - `float16_t`, `int16_t` and `uint16_t` members map to `Half`, `Int16` and `Word16`.
+    `geomancyTypeMap` maps vectors of them to `Geomancy.F16Vec4`, `Geomancy.F16Vec3.Packed`
+    and the like, which need `geomancy-0.4.2`.
+  - Large arrays no longer exceed GHC's reduction depth in layout signatures.
+  - `std140Stride` and `std430Stride` are re-exported from gl-block.
+  - Requires `gl-block-1.2` and `spirv-reflect-ffi-0.4.2`.
+changelog-type: markdown
 description: |
   # vulkan-utils-spirv
 
@@ -37,9 +67,43 @@ description: |
   ```haskell
   import Vulkan.Utils.SpirV.TH (reflectShaderTypes)
 
-  -- e.g. `Scene { view :: Mat4, lightDir :: Vec3, time :: Float }` (geomancy types),
-  -- ready to poke straight into a mapped buffer.
+  -- e.g. `Scene { view :: Mat4, lightDir :: Vec3.Packed, time :: Float }` (geomancy
+  -- types), ready to poke straight into a mapped buffer.
   reflectShaderTypes "shaders/scene.vert.spv"
+  ```
+
+  The splice site has to import the modules of the mapped types. That is
+  `import Geomancy qualified`, with `import Geomancy.Vec3 qualified` for blocks that
+  have a `vec3`. Use `geomancy-0.4` or newer, because `IVec3.Packed` has a wrong layout
+  in older versions. Vectors of 16-bit scalars need `geomancy-0.4.2`. Blocks with an
+  `f16vec3`, `i16vec3` or `u16vec3` also have to import `Geomancy.F16Vec3`,
+  `Geomancy.I16Vec3` or `Geomancy.U16Vec3` qualified.
+
+  Uniform buffers have to follow std140. Storage buffers and push constants have to
+  follow std430. A block that declares other offsets fails the splice.
+
+  ### Tiles
+
+  Fixed-size arrays become `Array n a` fields, which are written element by element.
+  A `TypeMap` can pick another type for a whole array, like a tile that is copied in
+  one go. `Geomancy.Tile` is such a type, and `Dense` from gl-block provides the layout to
+  make others.
+
+  ```haskell
+  -- vec4 weights[32][8] -> Tile 32 32 Float
+  tileMap :: TypeMap
+  tileMap = \case
+    NumericType STFloat (ShVector 4) [height, columns] ->
+      Just (ConT ''Tile `AppT` nat (4 * columns) `AppT` nat height `AppT` ConT ''Float)
+    other -> geomancyTypeMap other
+    where
+      nat = LitT . NumTyLit . fromIntegral
+  ```
+
+  The map has to live in another module than the splice:
+
+  ```haskell
+  reflectShaderTypesWith tileMap "shaders/blur.comp.spv"
   ```
 
   ## Pipeline layout from reflection
@@ -94,9 +158,9 @@ description: |
   shaded pass off one merged layout), and `texture-reflect` (colour-attachment-as-
   texture with reflected vertex attributes).
 description-type: markdown
-hash: b235534a37e1ae7e935103a86b8839d38d7b97126cae91bab6c8ec14d40d99d9
+hash: ef45f5556dd534078453fad3e50457e386d92d17445d3100330d5737cab047ce
 homepage: https://github.com/haskell-game/vulkan#readme
-latest: 0.1.0.0
+latest: 0.2.0.0
 license-name: BSD-3-Clause
 maintainer: IC Rainbow <aenor.realm@gmail.com>
 synopsis: Generate Haskell types and Vulkan descriptor/pipeline layouts from SPIR-V
@@ -105,8 +169,9 @@ test-bench-deps:
   base: <5
   bytestring: '>=0'
   containers: '>=0'
-  geomancy: '>=0'
+  geomancy: '>=0.4.2'
   gl-block: '>=0'
+  half: '>=0'
   spirv-reflect-ffi: '>=0'
   spirv-reflect-types: '>=0'
   tasty: '>=0'
