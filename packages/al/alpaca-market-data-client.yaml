@@ -1,9 +1,10 @@
 all-versions:
 - 0.1.0.0
+- 0.1.0.1
 author: Marek Dudek
 basic-deps:
   aeson: '>=2.2 && <2.3'
-  alpaca-market-data-api: ==0.1.0.0
+  alpaca-market-data-api: ==0.1.0.1
   base: '>=4.20 && <4.21'
   bytestring: '>=0.12 && <0.13'
   containers: '>=0.7 && <0.8'
@@ -18,7 +19,11 @@ basic-deps:
   websockets: '>=0.13 && <0.14'
   zlib: '>=0.7.1.1 && <0.8'
 changelog: |
-  # 0.1.0.0 (unreleased)
+  # 0.1.0.1
+
+  Return a sanitized `HistoryTransportError` on fetch after invalid REST proxy setup. Keep existing constructors and preserve cancellation.
+
+  # 0.1.0.0
 
   - Execute and replay Basic indicative options, news and Kalshi WebSockets through the typed session. Indicative options use binary MessagePack controls, commands and data with nanosecond timestamps.
   - Apply Basic subscription validation to the legacy minute-bar entry points. Validate REST and SSE response framing before accepting complete bodies.
@@ -43,16 +48,19 @@ description: |
   actions, search news, run screeners and stream minute bars and corporate
   action changes in Haskell. This package runs REST, WebSocket and
   server-sent event (SSE) sessions. It reuses the wire types and decoders in
-  [alpaca-market-data-api](https://hackage.haskell.org/package/alpaca-market-data-api-0.1.0.0).
+  [alpaca-market-data-api](https://hackage.haskell.org/package/alpaca-market-data-api-0.1.0.1).
   Existing `Alpaca.Client` imports still work. **Link your executable with
   `-threaded` to call `streamMarketData`, `streamBars` or `streamCorporateActions`.** Offline
   replay works with either runtime.
 
   ## Build and test
 
+  Before proposing changes, read [Human decisions and agent reviews](AGENTS.md#human-decisions-and-agent-reviews)
+  and the [Haskell working agreement v1](.agents/workflow-v1.md).
+
   Use GHC 9.10.3 and Stack 3.11.1 (LTS 24.67, bundled Hpack 0.39.6).
   Both `stack.yaml` and `cabal.project` expect a local sibling named
-  `alpaca-market-data-api` at version 0.1.0.0. The Stack lock covers the
+  `alpaca-market-data-api` at version 0.1.0.1. The Stack lock covers the
   snapshot and extra dependencies. It cannot pin a local directory.
 
   Use the exact API revision below, including when building from an unpacked
@@ -61,7 +69,7 @@ description: |
   directory with an unused destination.
 
   ```sh
-  api_rev=a1d5d9f7688f0744b4ca675d29ccab72d5c8f0e7
+  api_rev=43190adba5bc15c2a67a72dd777e4bb7f8005c71
   mkdir ../alpaca-market-data-api &&
     git -C "$API_REPO" archive "$api_rev" | tar -xf - -C ../alpaca-market-data-api
   ```
@@ -110,8 +118,8 @@ description: |
 
   ```sh
   mkdir alpaca-market-data-api alpaca-market-data-client
-  tar -xzf alpaca-market-data-api-0.1.0.0.tar.gz --strip-components=1 -C alpaca-market-data-api
-  tar -xzf alpaca-market-data-client-0.1.0.0.tar.gz --strip-components=1 -C alpaca-market-data-client
+  tar -xzf alpaca-market-data-api-0.1.0.1.tar.gz --strip-components=1 -C alpaca-market-data-api
+  tar -xzf alpaca-market-data-client-0.1.0.1.tar.gz --strip-components=1 -C alpaca-market-data-client
   ```
 
   Set the paths in the application's `cabal.project` as follows.
@@ -127,7 +135,7 @@ description: |
   executable bars
     main-is: Main.hs
     default-language: Haskell2010
-    build-depends: base, alpaca-market-data-api == 0.1.0.0, alpaca-market-data-client == 0.1.0.0
+    build-depends: base, alpaca-market-data-api == 0.1.0.1, alpaca-market-data-client == 0.1.0.1
     ghc-options: -threaded
   ```
 
@@ -419,11 +427,9 @@ description: |
   ## Verification
 
   Edit `package.yaml` and regenerate `alpaca-market-data-client.cabal` with
-  Hpack 0.39.6. CI checks package metadata and archive creation while the
-  Client is private. Run the full checks locally with the pinned sibling.
-  When the Client is public, CI also runs the locked tests and all packaged
-  runtime checks. That job requires the API to be publicly readable at the
-  pin above. The Client repository token cannot read a private sibling.
+  Hpack 0.39.6. CI checks package metadata and archive creation. The
+  public integration job runs the locked tests and packaged runtime checks
+  with the API at the pin above. The same checks can run locally.
 
   ## Files in the source distribution
 
@@ -441,22 +447,53 @@ description: |
 
   ### Packaged runtime checks
 
-  - `scripts/check-actions-runtime.py`
-  - `test/runtime/Basic.hs`
-  - `test/runtime/Events.hs`
-  - `test/runtime/History.hs`
-  - `test/runtime/Main.hs`
-  - `test/runtime/Stocks.hs`
+  `scripts/CheckRuntimes.hs` builds the external consumers with the locked
+  Stack plan, sequences the default and threaded runtimes in private scratch
+  directories, and checks the ordinary validation and replay output. The
+  shell launcher enters the loopback namespace before invoking it.
+
+  | Runtime | External consumer | Independent Python evidence |
+  | --- | --- | --- |
+  | History | `test/runtime/History.hs` with `Basic.hs`, `Events.hs` and `Stocks.hs` | `scripts/check-history-runtime.py` and the three case modules check REST requests, responses and pagination. |
+  | Stream | `test/runtime/Main.hs` and `test/runtime/Market.hs` | `scripts/check-stream-runtime.py` checks the TLS and WebSocket exchanges and session outcomes. |
+  | Actions | `test/runtime/Actions.hs` | `scripts/check-actions-runtime.py` checks the SSE request and event transcripts. |
+
+  The three Python scripts retain their no-argument entry points for the
+  Demo. Each hands off to the Haskell launcher, which calls the Python
+  oracle only for the wire phase. The Demo reconciles the resulting
+  `PASS` rows against its packaged REST, WebSocket and SSE inventories.
+  Keep the independent wire fixtures and assertions in the Client with
+  the runtime consumers they exercise.
+
+  ### Python guard
+
+  CI compares the Git index and freshly built Cabal and Stack source
+  distributions against the reviewed target policy in `.python-guard.jsonl`.
+  The baseline covers the three independent wire peers, their three fixture
+  modules, both manifest declarations for each file, and the launcher’s
+  interpreter call, and two documented history commands. The launcher computes the peer script path from the
+  selected suite. The Demo’s three compatibility entry points forward to
+  that launcher and live in the peer files.
+
+  From a clean checkout with the pinned API sibling present, set `BASE`
+  to the full comparison commit and `OUT` to an absolute output directory.
+
+  ```sh
+  cabal sdist --ignore-project --output-directory "$OUT/cabal"
+  stack --system-ghc --no-install-ghc --lock-file=error-on-write sdist . --tar-dir "$OUT/stack"
+  archive=alpaca-market-data-client-0.1.0.1.tar.gz
+  bash scripts/check-python.sh "$BASE" "$OUT/cabal/$archive" "$OUT/stack/$archive"
+  ```
 description-type: markdown
-hash: b0a2be1548605caba4b5c645b5d31e23ad3b7efc875cabbba7a300d29d1a2247
+hash: 0cbad0e7e40fd8316c268d059f56a96b3712ff96ab3949bf9f055ffd205b5453
 homepage: https://github.com/black-belt-badger/alpaca-market-data-client#readme
-latest: 0.1.0.0
+latest: 0.1.0.1
 license-name: MIT
 maintainer: Marek Dudek <marek.dudek@gmail.com>
 synopsis: Read and stream Alpaca market data and corporate actions
 test-bench-deps:
   aeson: '>=2.2 && <2.3'
-  alpaca-market-data-api: ==0.1.0.0
+  alpaca-market-data-api: ==0.1.0.1
   alpaca-market-data-client: '>=0'
   async: '>=2.2 && <2.3'
   base: '>=4.20 && <4.21'
