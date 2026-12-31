@@ -26,6 +26,7 @@ all-versions:
 - 11.0.0.0
 - 11.0.0.1
 - 12.0.0.0
+- 12.0.0.1
 author: David Himmelstrup
 basic-deps:
   array: '>=0.5.4 && <0.6'
@@ -43,6 +44,68 @@ changelog: |
   The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
   ## [Unreleased]
+
+  ## [12.0.0.1] - 2026-12-31
+
+  ### Changed
+
+  - Make the parser faster for nested parentheses, brackets, and braces in a pattern, also when the closing delimiter is not correct.
+    Before, each level read the rest of the pattern again two or more times. The heads of `class`, `instance`, `data`, and `newtype` declarations had
+    the same problem. For example, a declaration with 400 open parentheses took more than one second.
+  - Read nested types and contexts, such as `f :: (C, (C, (C, a))) => T a`, in linear time. Before, the parsers looked for a `=>` or a `::` again
+    in all nested levels at each level. A context such as `(((a, ))) => T a` took more than 0.3 seconds with 200 levels.
+  - Read a nested negation such as `(-(-(-a, b), c), d)` in linear time. Before, each level doubled the time.
+  - Give each constructor pattern with arguments a source span. Before, a pattern without parentheses, such as `Just x` in a case alternative,
+    had no span. A literal pattern in parentheses now also has the span of the literal.
+  - Print a `case`, `do`, `\case`, `\cases`, or multi-way `if` without parentheses when it is the function of an application or of a type
+    application. This output needs `BlockArguments`, as for a block form that is an argument. The pretty-printer keeps each `EParen`.
+
+  ### Fixed
+
+  - Print the necessary parentheses in the kind of a type variable binder of a declaration. This applies to the head of a `data`, `newtype`, `type`,
+    `class`, or family declaration, and to the `forall` of an instance or of a type family equation. Before, `(a :: F (G b))` without its `TParen`
+    printed as `(a :: F G b)`.
+  - Apply an `SCC` pragma at the start of an expression to the full expression. In `{-# SCC x #-} f $ y` and `{-# SCC x #-} y :: T`,
+    the pragma applied to the first operand only. The pretty-printer adds the parentheses that this rule makes necessary.
+  - Make a constructor pattern for the constructor in a binding with a type signature, as in `C :: T = e`. The parsers made a variable pattern.
+    The pretty-printer writes this binding without parentheses around `C :: T`.
+  - Read `0b1` as the application `0 b1` when `BinaryLiterals` is off, and `0x1p4` as the application `0x1 p4` when `HexFloatLiterals` is off.
+  - Accept underscores in a hexadecimal float, as in `0x1_0p4`, when `HexFloatLiterals` and `NumericUnderscores` are on.
+  - Reject a number with underscores, such as `0x_a` or `1_000`, when `NumericUnderscores` is off.
+  - Keep the white space of the first line of a multiline string. The value of `""" """` is one space.
+  - Accept an associated type default with an argument that is not a variable, as in `class C where type T F = n`. The parsers ended the class
+    body before `F` and made the top-level binding `F = n`, or gave an error. GHC accepts this default in its parser and rejects it later.
+  - Reject an associated family declaration with an argument that is not a variable, as in `class C where data T F = n`.
+    The parsers made the top-level binding `F = n`.
+  - Read a pragma without a keyword, such as `{-#-}`, as a full block comment. The parsers read up to the next `#-}`.
+    Thus they lost the declaration `e = 2` in `d = 1 {-#-}` followed by `e = 2 {-#-}`, without an error.
+  - End a pragma with an unknown keyword at the `-}` that closes it as a block comment, and accept nested comments in it,
+    as in `{-# {-#-} foo -}`. The `PragmaUnknown` value of such a pragma can have a text without `#-}` at its end.
+  - Accept such a pragma directly before or after an item of a `let`, `where`, `class` or `instance` block, as in `let {-# FOO #-} y = 1 in y`.
+    In a `where` block, the parsers moved the items after `c = 1 {-# FOO #-}` to the top level, without an error.
+  - Keep the column after a `LINE` pragma that is not at the end of its line. The parsers changed the column to 1 and started a new line there.
+    Thus they gave an error for `x = (1, {-# LINE 3 "" #-} 2)`.
+  - Apply the layout rule at the start of a `COLUMN` pragma, and not at the token after it. The parsers gave an error for `g = 1`
+    followed by `{-# COLUMN 7 #-}f = d` in column 1 of the next line. The field `lexTokenStartCol` of the token then has the column of the pragma.
+  - Read each type argument of a constructor pattern as a type, as in `case x of Con @"text" @a y -> y`. Without parentheses around the pattern,
+    the parsers gave an error for `@"text"` and made a type binder for `@a`.
+  - Accept a context that starts with a type in parentheses, as in `x :: (C) a => a` and `instance (C :: k) a => D a`. The parsers gave an error.
+    In a list, as in `(C a, (F a) a) => t`, they made one tuple constraint of the full list. Now the context has two constraints.
+  - Read a kind signature after a splice with a `;` as a context item, as in `(C, $(do { a; b }) :: k) => t`. The parsers made one tuple constraint.
+  - Keep an `SCC` pragma after a spaced `-` in a tuple, a view pattern, or a left section when `LexicalNegation` is on,
+    as in `(- {-# SCC x #-} a, b)`. The parsers removed the pragma.
+  - Read an escaped backslash before white space in a multiline string correctly, as in `"""a\\   \\b"""`. The parsers read the white space
+    and the backslashes around it as a string gap. Thus they lost the white space.
+  - Accept a block form as the function of an application when `BlockArguments` is on, as in `do { f } x` and `\case { A -> b } x`.
+    The parsers gave an error. With `TemplateHaskell`, they made the top-level splice `x`, without an error.
+  - Reject a module without a separator between two declarations, or between a declaration and a pragma, as in `infixl 5 + x = 1` and
+    `{-# INLINE f #-} f = 1`. The parsers read two declarations. With `TemplateHaskell`, they read a part of a declaration as a splice, without an
+    error, if they could not read the full declaration.
+  - Accept the type operators `.` and `!`, as in `f :: (f . g) a` and `f :: a ! b`. The parsers gave an error. A `!` with white space before it
+    and no white space after it is still a strictness annotation.
+  - Print all parameters of a type family with an infix head and more than two parameters, as in `type family (f + g) x`.
+    The pretty-printer printed `type family f + g`.
+  - Accept a role annotation for an operator that does not start with `:`, as in `type role (+) nominal nominal`. The parsers gave an error.
 
   ## [12.0.0.0] - 2026-12-27
 
@@ -740,9 +803,9 @@ description: |-
   The package is validated with golden tests and oracle-backed differential
   tests against GHC.
 description-type: haddock
-hash: 3909d11f3893837bbb11ed807a619549b9499af2d4a00fa47c46558800684242
+hash: 5fe45732dedae3a64969322a4371a91aa4c97c2dd4ee951bb1a936584e790236
 homepage: https://github.com/ai-haskell-compiler/aihc-parser
-latest: 12.0.0.0
+latest: 12.0.0.1
 license-name: Unlicense
 maintainer: lemmih@gmail.com
 synopsis: Haskell parser
