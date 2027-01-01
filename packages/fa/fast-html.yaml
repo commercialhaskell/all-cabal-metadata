@@ -1,5 +1,6 @@
 all-versions:
 - 0.1.0.0
+- 0.1.0.1
 author: Lorenzo
 basic-deps:
   base: '>=4.18 && <5'
@@ -14,6 +15,10 @@ basic-deps:
 changelog: |
   # Changelog
 
+  ## 0.1.0.1
+
+  The README has examples. The library is unchanged.
+
   ## 0.1.0.0
 
   First version: `Text.HTML.Fast`, the same with the compact tree of `fast-xml`,
@@ -24,33 +29,236 @@ description: |
 
   A fast parser for HTML5. It makes the tree that browsers make of any page, however malformed, by
   the rules of the [HTML standard](https://html.spec.whatwg.org/multipage/parsing.html). There are
-  no errors.
+  no errors to handle.
 
   ```haskell
   {-# LANGUAGE OverloadedStrings #-}
   import qualified Data.ByteString as B
+  import qualified Data.ByteString.Char8 as BC
   import qualified Text.HTML.Fast as H
 
-  links :: B.ByteString -> [B.ByteString]
-  links page =
+  -- print where the links of a page go
+  main :: IO ()
+  main = do
+    page <- B.readFile "page.html"
+    mapM_ BC.putStrLn
       [ href
       | a <- H.descendantsNamed "a" (H.docRoot (H.parse page))
       , Just href <- [H.attr "href" a]
       ]
   ```
 
-  The tree is that of [`fast-xml`](https://github.com/lorenzo/fast-xml), with the same functions for
-  queries. `Text.HTML.Fast.Compact` makes its compact tree instead, which is one array of numbers that
-  refer to the input. For XHTML that is well-formed XML, use `fast-xml` itself.
+  The tree is that of [`fast-xml`](https://hackage.haskell.org/package/fast-xml), so everything that
+  works on its `Document` and `Element` works here. For XHTML that is well-formed XML, use `fast-xml`
+  itself.
 
-  | To | Use |
+  ## Which API do I use?
+
+  | I want | Use |
   |---|---|
-  | parse a page | `parse` |
-  | parse a page faster, in less memory, to read from it | `parse` in `Text.HTML.Fast.Compact` |
-  | parse a piece of HTML, such as a comment from a form | `parseFragment (InHtml "body")` |
-  | read `noscript` as browsers with scripting do | `parseWith`, with `optScripting` |
-  | write a page as HTML again, without `<?...>` and the text in an `iframe` | `renderHtml` in `Text.XML.Fast.XHTML` |
-  | get the tags and text, without a tree | `tokenize` in `Text.HTML.Fast.Tokenizer` |
+  | a tree to read, change or write back | [`Text.HTML.Fast`](#reading-a-page): `parse` |
+  | a tree to read data out of, faster and in less memory | [`Text.HTML.Fast.Compact`](#compact-tree): `parse` |
+  | a piece of HTML, such as a comment from a form | [`parseFragment`](#fragments) |
+  | HTML out | [`renderHtml`](#changing-a-page-and-writing-it-back) in `Text.XML.Fast.XHTML`, from `fast-xml` |
+  | tags and text, no tree | [`Text.HTML.Fast.Tokenizer`](#tokens): `tokenize` |
+  | `noscript` read as browsers with scripting do | `parseWith`, with `optScripting` |
+
+  The examples assume `OverloadedStrings`, and `import qualified Data.ByteString as B`.
+
+  ## Reading a page
+
+  Names, attribute values and text are UTF-8 `ByteString`s. This reads the first table of a page,
+  whether or not its cells and rows have end tags:
+
+  ```haskell
+  import qualified Text.HTML.Fast as H
+
+  firstTable :: B.ByteString -> [[B.ByteString]]
+  firstTable page =
+    [ [H.textContent cell | cell <- H.children row, H.elementName cell `elem` ["td", "th"]]
+    | table <- take 1 (H.descendantsNamed "table" (H.docRoot (H.parse page)))
+    , row <- H.descendantsNamed "tr" table
+    ]
+
+  -- >>> firstTable "<table><tr><th>Name<th>Price<tr><td>Tea<td>2.50</table>"
+  -- [["Name","Price"],["Tea","2.50"]]
+  ```
+
+  The other helpers are `child`, `childrenNamed`, `descendants`, `attr`, `ownText` and `toText`.
+  There are no CSS selectors, but a condition is an ordinary function:
+
+  ```haskell
+  import qualified Text.HTML.Fast as H
+
+  withClass :: B.ByteString -> H.Element -> [H.Element]
+  withClass c = filter hasClass . H.descendants
+    where
+      hasClass e = maybe False (elem c . classes) (H.attr "class" e)
+      classes = B.splitWith (`B.elem` " \t\n\f\r")
+
+  -- >>> map H.textContent (withClass "new" (H.docRoot (H.parse "<p class='big new'>One<p>Two")))
+  -- ["One"]
+  ```
+
+  ## What becomes of malformed HTML
+
+  What a browser makes of it. These are the trees, written out with `renderHtml`:
+
+  | Input | What is in the `body` |
+  |---|---|
+  | `<p>One<p>Two` | `<p>One</p><p>Two</p>` |
+  | `<b>bold <i>both</b> italic</i>` | `<b>bold <i>both</i></b><i> italic</i>` |
+  | `<table><tr><td>1</table>` | `<table><tbody><tr><td>1</td></tr></tbody></table>` |
+  | `<table>Oops<tr><td>1</table>` | `Oops<table><tbody><tr><td>1</td></tr></tbody></table>` |
+  | `<P CLASS=x>a < b &copy 2027` | `<p class="x">a &lt; b © 2027</p>` |
+  | `</div>Hello` | `Hello` |
+
+  ## Compact tree
+
+  `Text.HTML.Fast.Compact` has the same functions under the same names, and keeps the whole tree in
+  one array of numbers that refer to the input. Take it to pull data out of pages. Take the ordinary
+  tree to change pages, or to match on lists of attributes and children.
+
+  ```haskell
+  import qualified Text.HTML.Fast.Compact as C
+
+  -- the address and the description of each image
+  images :: B.ByteString -> [(B.ByteString, Maybe B.ByteString)]
+  images page =
+    [ (src, C.attr "alt" img)
+    | img <- C.descendantsNamed "img" (C.root (C.parse page))
+    , Just src <- [C.attr "src" img]
+    ]
+
+  -- >>> images "<p><img src=a.png alt='A cat'><img src=b.png>"
+  -- [("a.png",Just "A cat"),("b.png",Nothing)]
+  ```
+
+  The root is `C.root`, where the ordinary tree has `docRoot`. It also has read-only pattern
+  synonyms:
+
+  ```haskell
+  import qualified Text.HTML.Fast.Compact as C
+
+  -- the items of a list of links: <li><a href="...">...</a></li>
+  menu :: B.ByteString -> [B.ByteString]
+  menu page = [name | C.Element "li" _ [C.Element "a" _ [C.Text name]] <- C.descendants (C.root (C.parse page))]
+
+  -- >>> menu "<ul><li><a href=/>Home</a><li><a href=/faq>Questions</a></ul>"
+  -- ["Home","Questions"]
+  ```
+
+  `C.toElement` turns a part of it into an `Element` of the ordinary tree.
+
+  ## Fragments
+
+  `parseFragment` is for HTML that is not a page of its own. It gives a list of nodes, without the
+  `html`, `head` and `body` that `parse` always adds.
+
+  ```haskell
+  import qualified Data.Text as T
+  import qualified Text.HTML.Fast as H
+
+  -- a comment as plain text
+  plainText :: B.ByteString -> T.Text
+  plainText comment = H.toText (H.textContent (H.Element "div" [] nodes))
+    where
+      nodes = H.parseFragment (H.InHtml "div") comment
+
+  -- >>> plainText "I <b>really</b> like it &#x2764;" == "I really like it \x2764"
+  -- True
+  ```
+
+  The first argument is the element that the HTML goes in, and it matters: `<td>1` is a cell in
+  `InHtml "tr"`, and only the text `1` in `InHtml "div"`. If in doubt, take `InHtml "body"`.
+
+  ## Changing a page and writing it back
+
+  The ordinary tree is ordinary data. `renderHtml` writes it as HTML, and `renderHtmlElement` a part
+  of it. They are in `fast-xml`, so add that to your dependencies too.
+
+  ```haskell
+  import qualified Text.HTML.Fast as H
+  import Text.XML.Fast.XHTML (renderHtml)
+
+  -- tell search engines not to follow the links of a page
+  nofollow :: B.ByteString -> B.ByteString
+  nofollow page = renderHtml doc { H.docRoot = element (H.docRoot doc) }
+    where
+      doc = H.parse page
+      element e
+        | H.elementName e == "a" = inside e { H.elementAttrs = rel : filter ((/= "rel") . H.attrName) (H.elementAttrs e) }
+        | otherwise = inside e
+      inside e = e { H.elementChildren = map node (H.elementChildren e) }
+      node (H.NodeElement e) = H.NodeElement (element e)
+      node n = n
+      rel = H.Attribute "rel" "nofollow"
+
+  -- >>> nofollow "<title>Hi</title><p>See <a href=/x>this"
+  -- "<!DOCTYPE html>\n<html><head><title>Hi</title></head><body><p>See <a rel=\"nofollow\" href=\"/x\">this</a></p></body></html>"
+  ```
+
+  To drop nodes, such as scripts, filter the children:
+
+  ```haskell
+  import qualified Text.HTML.Fast as H
+
+  without :: [B.ByteString] -> H.Element -> H.Element
+  without names e = e { H.elementChildren = concatMap node (H.elementChildren e) }
+    where
+      node (H.NodeElement c)
+        | H.elementName c `elem` names = []
+        | otherwise = [H.NodeElement (without names c)]
+      node n = [n]
+
+  -- >>> H.textContent (without ["script", "style"] (H.docRoot (H.parse "<p>Hi<script>alert(1)</script> there")))
+  -- "Hi there"
+  ```
+
+  That makes text easier to read, but a page no safer: attributes such as `onclick` run scripts too.
+
+  `renderHtml` always writes `<!DOCTYPE html>`, and leaves out `<?...>` and the text in an `iframe`.
+
+  ## Tokens
+
+  `tokenize` gives the tags, text and comments in the order of the page, as a lazy list. It is the
+  fastest when you need no structure.
+
+  ```haskell
+  import Data.Maybe (listToMaybe)
+  import Text.HTML.Fast.Tokenizer
+
+  -- the title of a page, without making tokens of all that follows it
+  title :: B.ByteString -> Maybe B.ByteString
+  title page = listToMaybe [t | (StartTag "title" _ _, Text t) <- zip tokens (drop 1 tokens)]
+    where
+      tokens = tokenize page
+
+  -- >>> title "<!doctype html><title>Tea &amp; cake</title><p>Welcome"
+  -- Just "Tea & cake"
+  ```
+
+  Tokens are as in the page: end tags can be missing or misplaced.
+
+  ## Text and encodings
+
+  The input is taken to be UTF-8, whatever its `<meta charset>` says. Convert other pages first, by
+  the `charset` of the `Content-Type` header they came with:
+
+  ```haskell
+  import qualified Data.Text as T
+  import qualified Data.Text.Encoding as TE
+  import qualified Text.HTML.Fast as H
+
+  -- the text of a page in ISO-8859-1
+  latin1Text :: B.ByteString -> T.Text
+  latin1Text = H.toText . H.textContent . H.docRoot . H.parse . TE.encodeUtf8 . TE.decodeLatin1
+
+  -- >>> latin1Text "<p>caf\xE9" == "caf\xE9"
+  -- True
+  ```
+
+  `toText` decodes any string of a tree, and its result does not keep the page in memory.
 
   ## What to know
 
@@ -62,8 +270,8 @@ description: |
   * **Strings keep the input alive.** They are UTF-8 slices of it where nothing had to change. Use
     `copyElement` or `Data.ByteString.copy` on what you keep for long. Strings that did change, such
     as those with references, can share a buffer in the same way.
-  * **The input is taken to be UTF-8.** What is not valid becomes U+FFFD. `<meta charset>` is not
-    looked at: convert pages in other encodings first.
+  * **The input is taken to be UTF-8.** What is not valid becomes U+FFFD. See
+    [Text and encodings](#text-and-encodings).
   * **Limit the size of pages you do not trust.** The standard repeats formatting elements that were
     not closed, so a page made for it gets a tree far larger than itself, 2 million elements from
     31 KB, or takes seconds to parse.
@@ -104,9 +312,9 @@ description: |
 
   BSD-3-Clause
 description-type: markdown
-hash: f04a4e2a34bc7ddf57a2881d5946f1cec37359bdafff7f04955840deb6cd406a
+hash: 63a2e6f60bf9a4b2cebf2d42192d68e75ad52be803123f28d43ca4432afb176d
 homepage: https://github.com/lorenzo/fast-xml
-latest: 0.1.0.0
+latest: 0.1.0.1
 license-name: BSD-3-Clause
 maintainer: Lorenzo
 synopsis: A fast parser for HTML5, malformed or not
