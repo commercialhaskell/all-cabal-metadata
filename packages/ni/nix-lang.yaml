@@ -1,18 +1,23 @@
 all-versions:
 - 0.1.0.0
+- 0.2.0.0
 author: berberman
 basic-deps:
   base: '>=4.16 && <4.23'
-  containers: ^>=0.7
-  megaparsec: ^>=9.7.0
-  mtl: ^>=2.3.1
-  parser-combinators: ^>=1.3.1
-  prettyprinter: ^>=1.7.1
-  syb: '>=0.7.2 && <0.7.5'
-  template-haskell: ^>=2.22.0
-  text: ^>=2.1.3
+  containers: '>=0.6.5 && <0.9'
+  megaparsec: '>=9.2 && <10.1'
+  microlens: '>=0.4.14 && <0.6'
+  mtl: '>=2.2.2 && <2.4'
+  parser-combinators: '>=1.3 && <1.5'
+  prettyprinter: '>=1.7 && <1.8'
+  template-haskell: '>=2.18 && <2.25'
+  text: '>=1.2.5 && <2.2'
 changelog: |
   # Revision history for nix-lang
+
+  ## 0.2.0.0 -- unreleased
+
+  A rewrite of the library. Most modules and names have changed.
 
   ## 0.1.0.0 -- 2026-07-05
 
@@ -21,35 +26,133 @@ changelog: |
   * Added exact-print-preserving tree editing APIs.
   * Added a fresh syntax tree together with an RFC 166-oriented formatter.
 changelog-type: markdown
-description: "# nix-lang\n\n`nix-lang` is a parser, exact printer, and formatter for
-  the Nix language built around a [Trees that Grow](https://gitlab.haskell.org/ghc/ghc/-/wikis/implementing-trees-that-grow/trees-that-grow-guidance)
-  style AST. Inspired by [`ghc-exactprint`](https://hackage.haskell.org/package/ghc-exactprint),
-  it supports lossless round-tripping for parsed source while preserving comments,
-  formatting, and multiline structure after modifying the syntax tree. It also provides
-  a fresh syntax tree for generated Nix code together with an RFC 166-oriented formatter
-  for canonical output.\n\n`nix-lang-qq` provides quasiquoter for building fresh Nix
-  expressions in Haskell file and supports embedding Haskell expressions.\n\n```haskell\nformatExpr
-  [nixQQ| { value = 1; } |]\n  -- => {\n  --      value = 1; \n  --    }\nformatExpr
-  [nixQQ| %%(foldl (\\acc _ -> mkApp (mkVar \"f\") acc) (mkVar \"x\") [1..10 :: Int])]\n
-  \ -- => f (f (f (f (f (f (f (f (f (f x)))))))))\n```\n\n\n## Known unsupported syntax\n\nAlthough
-  it now parses the entire nixpkgs, some valid syntax is not supported.\n\n* Legacy
-  let\n\n```nix\nlet { x = 233; body = x; }\n```\n\n* Floating number starting with
-  a decimal point\n\n```nix\n.233\n```\n\n* Chained has-attribute expressions\n\n```nix\na
-  ? b ? c ? d\n```\n\n* Operator without white spaces\n\n```nix\n1+-1\n```\n"
+description: |
+  # nix-lang
+
+  `nix-lang` parses, edits and prints Nix code in Haskell.
+
+  - Parsed files reprint byte for byte, preserving whitespace and comments
+  - Modify a syntax tree with lenses and traversals (microlens) and print only the diff: untouched code stays as-is, and inserted code matches surrounding layout, spacing, and parentheses.
+  - Generate expressions from scratch in a style close to [nixfmt](https://github.com/NixOS/nixfmt) (RFC 166), or reformat existing code without dropping comments.
+
+  The syntax tree follows the
+  [Trees that Grow](https://gitlab.haskell.org/ghc/ghc/-/wikis/implementing-trees-that-grow/trees-that-grow-guidance)
+  pattern: one tree type, used with annotations from the parser (`Ps`) or without
+  them (`Syn`).
+
+  ## Editing
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+
+  import qualified Data.Text.IO as T
+  import Lens.Micro
+  import Nix.Lang.Edit
+  import Nix.Lang.ExactPrint (exactPrint)
+  import Nix.Lang.Parser (parseFile)
+  import Nix.Lang.Types.Syn (mkText, mkVar)
+
+  main :: IO ()
+  main = do
+    src <- T.readFile "default.nix"
+    file <- either (fail . show) pure (parseFile "default.nix" src)
+    let drv = root . lamBody . appArgument
+    T.putStr . exactPrint $
+      file
+        & drv %~ setAttr ["version"] (mkText "2.0")
+        & drv . attr ["buildInputs"] %~ appendElement (mkVar "zlib")
+  ```
+
+  ```diff
+   { stdenv, openssl, zlib }:
+
+   stdenv.mkDerivation {
+     pname = "hello";
+  -  version = "1.0"; # keep me
+  +  version = "2.0"; # keep me
+     buildInputs = [
+       openssl
+  +    zlib
+     ];
+   }
+  ```
+
+  Code to put in can be built with `Nix.Lang.Types.Syn`, as here, and is then
+  laid out by the formatter. It can also be parsed code, which keeps its layout
+  and comments: code moved from elsewhere in the tree, or parsed from another
+  text and passed through `forgetSpans`.
+
+  ## Formatting
+
+  ```haskell
+  import Nix.Lang.RFCPrint (formatExpr)
+  import Nix.Lang.Types.Syn
+
+  formatExpr (mkSet [mkBinding "packages" (mkList [mkVar "ghc", mkVar "cabal-install"])])
+  -- {
+  --   packages = [
+  --     ghc
+  --     cabal-install
+  --   ];
+  -- }
+  ```
+
+  Attribute names are quoted where they need to be, and strings are escaped.
+  For a generated file, `formatFile` puts comment lines at the top and ends with
+  a line break:
+
+  ```haskell
+  formatFile ["This file was generated, do not edit."] (mkLam (mkFormals ["fetchurl"]) (mkSet []))
+  -- # This file was generated, do not edit.
+  -- {
+  --   fetchurl,
+  -- }:
+  -- { }
+  ```
+
+  ## Quasiquoters
+
+  `Nix.Lang.QQ` checks Nix code at compile time. `nixQQ` builds an expression
+  and splices in Haskell variables with `%%(name)`; `nixParsedQQ` gives parsed
+  code to edit.
+
+  ```haskell
+  shell :: [Text] -> Expr
+  shell names = [nixQQ| pkgs.mkShell { packages = %%(packages); } |]
+    where
+      packages = mkList [mkVarPath "pkgs" [name] | name <- names]
+  ```
+
+  Only variables can be spliced, so no Haskell parser is needed: bind an
+  expression with `let` or `where` first.
+
+  ## Unsupported syntax
+
+  `nix-lang` parses all of nixpkgs, but rejects some valid Nix:
+
+  - the legacy `let { x = 233; body = x; }`;
+  - chained `?`, such as `a ? b ? c`;
+  - `!` right after an operator that binds more tightly, such as `1 + !a` or
+    `-!a`.
+
+  It also accepts `inherit ${x};`, which Nix rejects, and the pipe operators
+  `|>` and `<|`, which Nix only allows with the experimental feature
+  `pipe-operators`.
 description-type: markdown
-hash: 252bb04fabb154778a8be02583b8fd8f7e909ca1eb2fe36519691059a32a42a2
+hash: 115a90bbcd68dbb2b0b0c61421aaa28bb20ac27eead41f5b23cde97da4f3864d
 homepage: https://github.com/berberman/nix-lang
-latest: 0.1.0.0
+latest: 0.2.0.0
 license-name: BSD-3-Clause
 maintainer: berberman <berberman@yandex.com>
-synopsis: Parser and printers for the Nix language
+synopsis: Parse, edit and print Nix code
 test-bench-deps:
   base: '>=4.16 && <4.23'
-  directory: '>=0'
-  filepath: '>=0'
-  megaparsec: '>=0'
+  directory: '>=1.3.6 && <1.4'
+  filepath: '>=1.4.2 && <1.6'
+  microlens: '>=0'
   nix-lang: '>=0'
-  process: '>=0'
-  tasty: '>=0'
-  tasty-hunit: '>=0'
+  prettyprinter: '>=0'
+  process: '>=1.6.13 && <1.7'
+  tasty: '>=1.4 && <1.6'
+  tasty-hunit: '>=0.10 && <0.11'
   text: '>=0'
