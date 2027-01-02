@@ -2,19 +2,42 @@ all-versions:
 - 0.1.0.0
 - 0.1.0.1
 - 0.1.0.2
+- 0.2.0.0
 author: Lorenzo
 basic-deps:
   base: '>=4.18 && <5'
   bytestring: '>=0.11.2 && <0.13'
   containers: '>=0.6 && <0.9'
   deepseq: '>=1.4 && <1.7'
-  fast-xml: '>=0.3.1 && <0.3.2'
+  fast-xml: '>=0.3.1 && <0.4'
   flatparse: '>=0.5.1 && <0.6'
   primitive: '>=0.8 && <0.10'
   text: '>=2.0 && <2.2'
   transformers: '>=0.5 && <0.7'
 changelog: |
   # Changelog
+
+  ## 0.2.0.0
+
+  * New module `Text.HTML.Fast.Foreign`: the names of elements and attributes in
+    SVG and MathML that are not in lower case, for programs that write tokens out
+    again.
+  * New options, all off by default:
+    * `optXhtml` reads `<title/>` and `<a id="x"/>` as elements without content, and
+      CDATA sections as text, as XHTML has them.
+    * `optOmitImplied` leaves out the `head`, `body`, `colgroup`, `tbody` and `tr`
+      that HTML adds where the page has no tag for them.
+    * `optStrayCells` keeps `td`, `tr` and the other parts of a table where there is
+      no table.
+    * `optMaxCopied` limits how often formatting elements are repeated, for pages
+      that are made to have a huge tree.
+  * `Text.HTML.Fast.Compact.parseWithOffsets` also gives where the tag of each
+    element is in the page.
+  * Pages parse a little faster.
+  * It works with all versions of `fast-xml` from 0.3.1 up to 0.4, which keep what it
+    uses of their internal modules as it is.
+  * Breaking: `ParseOptions` has more fields. Write
+    `defaultParseOptions{optScripting = True}` for `ParseOptions True`.
 
   ## 0.1.0.2
 
@@ -67,7 +90,10 @@ description: |
   | a piece of HTML, such as a comment from a form | [`parseFragment`](#fragments) |
   | HTML out | [`renderHtml`](#changing-a-page-and-writing-it-back) in `Text.XML.Fast.XHTML`, from `fast-xml` |
   | tags and text, no tree | [`Text.HTML.Fast.Tokenizer`](#tokens): `tokenize` |
-  | `noscript` read as browsers with scripting do | `parseWith`, with `optScripting` |
+  | XHTML, as in EPUB, that may not be well-formed | [`parseWith`](#options), with `optXhtml` |
+  | cells of a table that is not there | [`parseWith`](#options), with `optStrayCells` |
+  | only the elements that the page has tags for | [`parseWith`](#options), with `optOmitImplied` |
+  | `noscript` read as browsers with scripting do | [`parseWith`](#options), with `optScripting` |
 
   The examples assume `OverloadedStrings`, and `import qualified Data.ByteString as B`.
 
@@ -178,6 +204,59 @@ description: |
   The first argument is the element that the HTML goes in, and it matters: `<td>1` is a cell in
   `InHtml "tr"`, and only the text `1` in `InHtml "div"`. If in doubt, take `InHtml "body"`.
 
+  ## Options
+
+  `parseWith` and `parseFragmentWith` take options, for both trees. All are off by default, which is
+  what the standard says.
+
+  ```haskell
+  import qualified Text.HTML.Fast as H
+  import Text.XML.Fast.XHTML (renderHtmlElement)
+
+  -- a chapter of an EPUB
+  chapter :: B.ByteString -> H.Document
+  chapter = H.parseWith H.defaultParseOptions { H.optXhtml = True, H.optOmitImplied = True }
+
+  -- >>> renderHtmlElement (H.docRoot (chapter "<p><a id='p1'/>One</p><table><tr><td>1</td></tr></table>"))
+  -- "<html><p><a id=\"p1\"></a>One</p><table><tr><td>1</td></tr></table></html>"
+  ```
+
+  * **`optXhtml`** has `<a id="p1"/>` and `<title/>` as elements without content, and CDATA sections
+    as text. In HTML the `/` means nothing there, so what follows would go inside the link, and the
+    whole page into the title.
+  * **`optOmitImplied`** leaves out the `head`, `body`, `colgroup`, `tbody` and `tr` that HTML adds
+    where the page has no tag for them. So you can tell `<table><tr>` from `<table><tbody><tr>`.
+  * **`optStrayCells`** keeps `<td>`, `<tr>` and the like where there is no table, as in a piece that
+    was copied from one. HTML ignores these tags there, and `<td>Sum</td><td>10</td>` is just `Sum10`.
+  * **`optMaxCopied`** is for pages that you do not trust. HTML repeats formatting elements that were
+    not closed in each paragraph that follows, so a page of 30 KB can have a tree of millions of
+    elements. This limits how many are repeated; no text is lost. The size of the page is a good limit:
+    `H.defaultParseOptions { H.optMaxCopied = Just (B.length page) }`.
+  * **`optScripting`** makes the content of a `noscript` one piece of text.
+
+  ## Where an element is in the page
+
+  For messages to those who wrote the page, the compact tree can come with the offsets of the tags:
+
+  ```haskell
+  import qualified Data.ByteString.Char8 as BC
+  import qualified Text.HTML.Fast.Compact as C
+
+  -- the lines with an image that has no description
+  undescribed :: B.ByteString -> [Int]
+  undescribed page =
+      [ 1 + BC.count '\n' (B.take offset page)
+      | image <- C.descendantsNamed "img" (C.root doc)
+      , C.attr "alt" image == Nothing
+      , Just offset <- [C.tagOffset offsets image]
+      ]
+    where
+      (doc, offsets) = C.parseWithOffsets C.defaultParseOptions page
+
+  -- >>> undescribed "<p>One\n<p><img src=a>\n<img src=b alt=B>"
+  -- [2]
+  ```
+
   ## Changing a page and writing it back
 
   The ordinary tree is ordinary data. `renderHtml` writes it as HTML, and `renderHtmlElement` a part
@@ -244,7 +323,9 @@ description: |
   -- Just "Tea & cake"
   ```
 
-  Tokens are as in the page: end tags can be missing or misplaced.
+  Tokens are as in the page: end tags can be missing or misplaced. Their names are in lower case, also
+  in SVG: `Text.HTML.Fast.Foreign` has the names as SVG and MathML write them, such as `viewBox`, for
+  when you write tokens out again.
 
   ## Text and encodings
 
@@ -268,7 +349,8 @@ description: |
 
   ## What to know
 
-  * **There is always an `html` with a `head` and a `body`** (or `frameset`), even for an empty page.
+  * **There is always an `html` with a `head` and a `body`** (or `frameset`), even for an empty page,
+    unless you set [`optOmitImplied`](#options).
     Elements that are out of place move, as they do in browsers: text right in a `table` ends up
     before it.
   * **There are no namespaces.** Whether an element is of SVG or MathML follows from where it is. What
@@ -278,9 +360,9 @@ description: |
     as those with references, can share a buffer in the same way.
   * **The input is taken to be UTF-8.** What is not valid becomes U+FFFD. See
     [Text and encodings](#text-and-encodings).
-  * **Limit the size of pages you do not trust.** The standard repeats formatting elements that were
-    not closed, so a page made for it gets a tree far larger than itself, 2 million elements from
-    31 KB, or takes seconds to parse.
+  * **Set [`optMaxCopied`](#options) for pages you do not trust.** The standard repeats formatting
+    elements that were not closed, so a page made for it gets a tree far larger than itself, 2 million
+    elements from 31 KB, or takes seconds to parse.
   * **It is no sanitiser.** Scripts are in the tree like anything else.
   * `<?target data>` is a processing instruction, a recent addition to HTML. Older browsers
     read a comment there.
@@ -328,9 +410,9 @@ description: |
 
   BSD-3-Clause
 description-type: markdown
-hash: d145547191753e7d22a8bd0565cb995ef126948c267446c15c62193c38d4c828
+hash: da6bc4503fc66acd5ff2f87277586439826ec477036dbfacecfa25c818499967
 homepage: https://github.com/lorenzo/fast-xml
-latest: 0.1.0.2
+latest: 0.2.0.0
 license-name: BSD-3-Clause
 maintainer: Lorenzo
 synopsis: A fast parser for HTML5, malformed or not
@@ -345,6 +427,7 @@ test-bench-deps:
   fast-html: '>=0'
   fast-xml: '>=0'
   filepath: '>=0'
+  lynceus: '>=0.0.1 && <0.1'
   tagsoup: '>=0'
   tasty: '>=1.4'
   tasty-bench: '>=0.3'
