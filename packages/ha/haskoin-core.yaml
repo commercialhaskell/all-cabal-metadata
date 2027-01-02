@@ -78,42 +78,32 @@ all-versions:
 - 3.0.0
 - 3.0.1
 - 4.0.0
+- 5.0.0
 author: JP Rupp
 basic-deps:
-  QuickCheck: '>=2.13.2 && <2.18'
-  aeson: '>=1.4.6.0 && <2.3'
+  QuickCheck: '>=2.13.2 && <2.20'
   array: '>=0.5.4.0 && <0.6'
   base: '>=4.20 && <5'
-  base64: '>=1.0 && <2.2'
-  binary: '>=0.8.8 && <0.9'
-  bytes: '>=0.17 && <0.18'
   bytestring: '>=0.11 && <0.13'
-  cereal: '>=0.5.8 && <0.6'
-  conduit: '>=1.3.1.2 && <1.4'
-  containers: '>=0.6.2.1 && <0.8'
+  bytewise: '>=0.1 && <0.2'
+  containers: '>=0.6.2.1 && <0.9'
   crypton: '>=1.0.0 && <2.4'
-  data-default: '>=0.7.1.1 && <0.9'
   deepseq: '>=1.4.4.0 && <1.6'
   directory: '>=1.3 && <1.4'
-  entropy: '>=0.4.1.5 && <0.5'
   filepath: '>=1.4 && <1.6'
+  ghc-bignum: '>=1.3 && <1.5'
   hashable: '>=1.3.0.0 && <1.6'
   hspec: '>=2.7.1 && <2.12'
   http-types: '>=0.12 && <0.13'
   murmur3: '>=1.0.3 && <1.1'
   network: '>=3.1.1.1 && <3.3'
   ram: '>=0.22.0 && <0.23'
-  scientific: '>=0.3.6.2 && <0.4'
-  secp256k1-haskell: '>=3.2.0 && <3.3'
-  split: '>=0.2.3.3 && <0.3'
-  string-conversions: '>=0.4.0.1 && <0.5'
+  secp256k1-haskell: '>=3.3.0 && <3.4'
   text: '>=2.0 && <2.2'
-  time: '>=1.9.3 && <1.15'
   unicode-data: '>=0.2 && <0.10'
   unicode-transforms: '>=0.4 && <0.5'
-  unordered-containers: '>=0.2.10.0 && <0.3'
   vector: '>=0.12.1.2 && <0.14'
-  warpy: '>=0.1.0 && <0.2'
+  warpy: '>=0.2.0 && <0.3'
 changelog: |
   # Changelog
 
@@ -121,6 +111,317 @@ changelog: |
 
   The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
   and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
+
+  ## 5.0.0 - 2026-12-31
+
+  ### Breaking changes
+
+  **JSON through bytewise, not aeson.** The package no longer depends on aeson,
+  scientific or lens-aeson. The JSON instances are of the classes `ToJSON` and
+  `FromJSON` of `Data.Bytewise.Json`, and the public types that held a `Value`,
+  `Encoding` or `Parser` of aeson (`rawMethod`, `Method`, `Batch`, `MarshalJSON`)
+  hold those of that module: change `import Data.Aeson` to
+  `import Data.Bytewise.Json`. `CoreMaxFeeRate` takes the exact decimal number of
+  that module in place of `Scientific`. The JSON written does not change.
+
+  **bytewise in place of persist.** The binary instances are of the class
+  `Serial` of the new package bytewise (`Data.Bytewise`), not `Persist`: change
+  `import Data.Persist` to `import Data.Bytewise` and the class name, and the
+  functions keep their names (`put`, `get`, `runPut`, `runGet`, `encode`,
+  `decode`, `putLE`, `getBE` and the others). The bytes do not change. A value
+  is written in one buffer of its exact length (`byteSize`), where persist took
+  64 KiB with `malloc` for each one, and a reader is pure, where persist ran each
+  one in `unsafePerformIO`. `runPutSized` now needs the exact length: a writer
+  that writes more or fewer bytes is an error. Error texts end with the byte at
+  which a reader failed, and a short input says how many bytes were wanted and
+  left (`Failed reading: not enough bytes, 4 wanted and 2 left (at byte 0)`).
+
+  **One address encoder, written straight into a buffer.** The encoders of
+  address text are replaced by the design of the encoder of haskoin-indexer,
+  which now has no encoder of its own: each text is written a byte at a time
+  into its buffer, with Base58 in limbs of 58^5 in machine words and the
+  checksums of Bech32 and CashAddr in a machine word while they are written,
+  and no list, `Integer` or `runPut` in between. The text of every address is
+  byte for byte what 4.0.0 wrote (golden vectors in `data/address_text.txt`).
+  On a Skylake core without SHA instructions an address takes a little over
+  half the time of 4.0.0 in Base58, a sixth in Bech32 and a half in CashAddr,
+  and no more than the encoder of haskoin-indexer took (the pull request has
+  the figures).
+
+  - New: `addrToUtf8`, `addrBuilder`, `addrJson` and `addrJsonBytes`, the text
+    as a `ByteString`, into a `Builder`, and as a quoted JSON string. They are
+    what haskoin-indexer needs to drop its own encoder.
+  - `segwitEncode` takes the witness program as a `ByteString`, and
+    `segwitDecode` gives it as one, where both had a list of bytes.
+  - The `ToJSON` instance of `Address` writes its string with `addrJson`.
+
+  **One reader of address text, on the design of the encoder.** The readers
+  of address text (`textToAddr`, and below it `decodeBase58`,
+  `decodeBase58Check`, `bech32Decode`, `segwitDecode`, `toBase256`,
+  `cashAddrDecode`, `cash32decodeType` and `cash32decode`) are replaced by one
+  internal reader, the pair of the encoder: the characters are read where they
+  are in the text, Base58 becomes a number in limbs of 32 bits five digits at
+  a time, the checksums of Bech32 and CashAddr are computed in a machine word
+  while the characters are read, the double SHA-256 of Base58Check is one call
+  of the kernel in C, and no list, `Integer`, `Map` or `Vector` is built on
+  the way. The old readers are deleted.
+
+  Every function keeps its type, and takes and refuses exactly the texts that
+  it did, with the same answers. `data/address_decode.txt` holds 9,100 answers
+  of the old readers, recorded before the change (1,854 texts taken, 7,246
+  refused: wrong checksums, prefixes, lengths, padding, case, witness versions
+  and CashAddr types, on every network), and `Haskoin.Address.ReadSpec` checks
+  every reader against it. Before the old readers were deleted, old and new
+  also gave the same answer to each of 40 million questions on 2.5 million
+  random texts near valid ones. On a Skylake core without SHA instructions
+  `textToAddr` reads a Base58 address in 1.0 µs where it took 4.4, two thirds
+  of it in the two SHA-256, and a Bech32 or CashAddr address in 0.4 to 0.9 µs
+  where it took 4.8 to 10.7. A call allocates 0.5 to 1 KB where it allocated
+  10 to 36 KB.
+
+  - Removed: `convertBits` of `Haskoin.Util.Helpers`, which only the old
+    readers used. `toBase32` and `toBase256` of `Haskoin.Address.Bech32` and
+    `cash32encode` and `cash32decode` regroup bits.
+
+  **No `data-default` and no `string-conversions`.** The package depends on
+  neither. `IdentityTests` has no `Default` instance any more: start from the
+  plain value `defaultIdentityTests` where you wrote `def`. The text forms that
+  read a hex string (`Read` and `IsString` of the hashes and of `Tx`) and the
+  JSON of derivation paths convert between `String` and `Text` with
+  `Data.Text.pack` and `unpack`; nothing decodes bytes as text any more, so no
+  behaviour changed.
+
+  **SLIP-39 share generation runs in plain `IO`.** `generateShares` and
+  `generateMnemonics` return `IO` instead of any `MonadIO m`; code in another
+  monad calls them through `liftIO`.
+
+  **The network is a type.** A value now says in its type which network it
+  belongs to, so values of two networks cannot be mixed, and a value of a kind
+  its chain does not have cannot be built.
+
+  - `Haskoin.Network.Kind` has the kinds `Net` (the nine networks: `'Btc`,
+    `'BtcTest`, `'BtcTest4`, `'BtcRegTest`, `'Bch`, `'BchTest4`, `'BchChip`,
+    `'BchTest3`, `'BchRegTest`) and `ChainFamily` (`'Bitcoin`,
+    `'BitcoinCash`), and the type family `ChainOf`.
+  - `Network n` is the record of network `n`; `KnownNetwork n` gives it as
+    `network`, and it is the one source of everything the type decides. The
+    fields that follow from the chain (SegWit, fork id, CashAddr and Bech32
+    prefixes, the time of faster blocks) are kept in `ChainParams (ChainOf n)`,
+    and `onChain` (now in `Haskoin.Network.Constants`) dispatches on the
+    chain. `Network` is read-only: its constructor and fields are not
+    exported, and `net.name`, `net.magic`, `net.segWit` and the other old
+    names still read it. The one value a program may change is the time of
+    faster blocks on Bitcoin Cash, with `setFasterBlocksTime`. `Network` has
+    no `Read` instance any more.
+  - A network chosen at run time is a `SomeNetwork`, which holds the record:
+    `netByName` and `allNets` give them, `someNetwork` makes one from a
+    record, and `withNetwork` passes the record to its function, so a changed
+    time of faster blocks survives the trip. `Show` and `Eq` go by name.
+  - `Address n`: SegWit and Taproot addresses exist only on Bitcoin, Script32
+    and the other CashAddr kinds only on Bitcoin Cash. `addrToText` cannot
+    fail and takes no network; `textToAddr`, `scriptToAddress` and
+    `outputAddress` take none either. `Address n` has plain `ToJSON` and
+    `FromJSON` instances, which replace `addrToJSON`, `addrToEncoding` and
+    `addrFromJSON`.
+  - `Tx n`, `Block n`, `XKey n`, `Psbt n`, `TxSigHashes n` and `SpentCoins n`
+    carry the network too. Hashes, headers, scripts and keys stay the same on
+    every network. The binary forms do not change.
+  - Functions that only need what the type decides take no network argument
+    and need `KnownNetwork n`: `signTx`, `signNestedWitnessTx`, `signInput`,
+    `signNestedInput`, `buildAddrTx`, `buildTokenTx`, `mergeTxs`,
+    `verifyStdTx`, `verifyStdInput`, `judgeInputs`, the `txSigHash`,
+    `txSigHashForkId` and `txSigHashCashToken` families, `makeSignature`,
+    `makeSigHash` and their `With` forms, `signPsbt`, `psbtFee`,
+    `finalizePsbt`, `bloomRelevantUpdate`, `deriveCompatWitnessAddr`,
+    `deriveCompatWitnessAddrs`, `getNetworkTx` and `genesisBlock` (the last
+    two now in `Haskoin.Network.Constants`). Where nothing else names the
+    network, `cashAddrDecode`, `cashAddrEncode`, `maxTxSize`,
+    `blockHoldsPushes` and `tickSubsidy` take a proxy of it, so a `Network n`
+    or a `Proxy n` both do. Only the functions that read the time of faster
+    blocks (`Haskoin.Network.Ticks`) still take a `Network n`.
+  - A call where nothing fixes the network needs it named, as in
+    `textToAddr @'Btc`.
+
+  **Bitcoin Cash transactions have no witness.** On a network without SegWit
+  every reader of `Tx n` refuses a witness, as Bitcoin Cash Node does: the
+  bytes of BIP 144 (a zero and a one after the version) fail with "Witness
+  marker and flags after the version, on a network without SegWit", and JSON
+  whose `witnessdata` holds an item fails too. Other bytes read as before, in
+  the old format; a transaction with no inputs and one output, which the
+  marker and flags spell, reads with `decodeLegacyTx`. Bitcoin reads exactly
+  what it read before. Writing does not change: a `Tx 'Bch` built by hand
+  with a witness is still written in the extended format, which no reader of
+  that network takes back (the signers never put a witness on one).
+
+  - The class `KnownChain n` of `Haskoin.Network.Kind` (also in
+    `Haskoin.Network.Data`) gives the chain of `n` as an `SChain (ChainOf n)`
+    (`SBitcoin` or `SBitcoinCash`); `chainSegWit` says whether it has SegWit.
+    It is a superclass of `KnownNetwork`, so any `KnownNetwork n` has it.
+  - The instances `Serial`, `Binary`, `Serialize`, `FromJSON` and `IsString`
+    of `Tx n`, and `Serial`, `Binary`, `Serialize` and `FromJSON` of
+    `Block n`, need `KnownChain n`; so does `decodeTx`. The `Serial`,
+    `Binary` and `Serialize` instances of `TxData n`, `decodePsbt`,
+    `decodePsbtBase64`, `getBlockBestRaw`, `getBlockHeightRaw`, `txHexCodec`
+    and `blockHexCodec` need `KnownNetwork n`.
+  - `encodeTx` writes a transaction with no constraint, for code that only
+    writes one.
+  - `arbitraryTx` makes no witness on a network without SegWit, as
+    `arbitraryNetworkTx` did (now the same generator); `arbitraryWitnessTx`
+    still makes one on any network, for tests of the refusal.
+
+  **These functions lost their `Network n` argument.** `KnownNetwork n` gives
+  the network, and a `proxy n` stands for it where `n` appears nowhere else in
+  the type, so a `Network n` or a `Proxy n` both do. Only the functions that
+  read the time of faster blocks still take a `Network n`.
+
+  - `opName` takes a `proxy n`.
+  - `decodeNotice`, `zmqConnect`, `zmqFollow` and `getRawTransaction` take
+    none: `zmqConnect @'Bch`.
+  - The generators of `Haskoin.Util.Arbitrary` that make a value of the
+    network (`arbitraryTx`, `arbitraryBlock`, `arbitraryPsbt`,
+    `arbitrarySigningData` and the others) take none; those that give a
+    script, input or signature (`arbitraryScriptOutput`, `arbitraryTxSignature`,
+    `arbitrarySigInput` and the others) take a `proxy n`.
+
+  **The witness transaction id is a type of its own.** `txWitnessHash` gives a
+  `WTxHash`, not a `TxHash`, so a wtxid cannot be taken for a txid. `WTxHash`
+  has the instances of `TxHash`, with the same binary, JSON and text forms
+  (hex with the bytes reversed); `wtxHashToHex`, `hexToWTxHash` and
+  `arbitraryWTxHash` go with it. Where a transaction without witness needs its
+  two ids compared, compare their field `get`.
+
+  **Compressed keys are a type.** `CompressedKey` (in
+  `Haskoin.Crypto.Keys.Common`) is a public key written in its 33-byte form,
+  the only form a SegWit version 0 output takes. `pubKeyWitnessAddr` and
+  `pubKeyCompatWitnessAddr` take a `CompressedKey` and return an `Address n`,
+  no longer a `Maybe`: the address of an uncompressed key is a type error.
+  `toCompressed` gives the `CompressedKey` of a `PublicKey` whose flag says
+  compressed, or `Nothing`, and `fromCompressed` gives the `PublicKey` back;
+  for a private key, `toCompressed (derivePublicKey key)`. Keys read from
+  scripts, witnesses and PSBTs stay a `PublicKey`, and the signer and the
+  verifier behave as before. The addresses do not change.
+
+  **Lock times and sequences have types.** A lock time that is a block height
+  can no longer be compared with one that is a Unix time by mistake.
+
+  - `Tx.locktime` is a `LockTime` and `TxIn.sequence` a `Sequence`, newtypes of
+    the `Word32` they held, which stays in `.get`; so is the
+    `locktime` of `TaprootTxHashes`. Their bytes, JSON, `Show` and `Read` forms are
+    the number, as before. Neither type is `Ord` or `Num`: the order of `TxIn`
+    is the one it had.
+  - `lockTimeView` reads a lock time as `LockNone`, `LockHeight` (below
+    `lockTimeThreshold`, 500,000,000) or `LockUnixTime`; `lockAtHeight` and
+    `lockAtTime` build one, and give `Nothing` for a number of the other kind.
+    `noLockTime` is 0.
+  - `relativeLockView` reads the relative lock of BIP 68 in a sequence:
+    `NoRelativeLock` (bit 31 set), `RelativeBlocks` or `RelativeTime` (in units
+    of 512 seconds, bit 22 set), with the value in the low 16 bits;
+    `relativeBlocks` and `relativeTime` build one. `finalSequence` is
+    0xffffffff.
+  - `setInputSequence` takes a `Sequence`, and `fallbackLockTime` gives a
+    `LockTime`. A required lock time of a PSBT that is out of the range of its
+    kind is an error where it used to give a lock time of the other kind; the
+    decoder already refused such a value. `arbitraryLockTime` and
+    `arbitrarySequence` generate them.
+
+  **Amounts have types.** An amount of satoshi and an amount of CashTokens can
+  no longer be added to each other, or passed one for the other, by mistake.
+
+  - `Satoshi` (in `Haskoin.Transaction.Common`) and `TokenAmount` (in
+    `Haskoin.Script.CashToken`) are newtypes of the `Word64` they replace,
+    which stays in `.get`. Their bytes, JSON, `Show` and `Read` forms are the
+    number, as before; the amount of a token in JSON is still a string. Both
+    are `Ord`, and `<>` and `mconcat` add them (wrapping past 2^64 - 1, as the
+    `+` and `sum` of `Word64` did); neither is `Num`.
+  - `Satoshi`: `TxOut.value`, `SigInput.value`, `coinValue`, the value of the
+    spent output in the signature hashes, the target and change of
+    `chooseCoins`, the amounts of `buildTx`, `buildAddrTx`, `signTx` and
+    `verifyStdTx`, `guessTxFee`, `dustThreshold`, `psbtFee`, `maxSatoshi` of a
+    network. A fee rate stays a `Word64` of satoshi per virtual byte.
+  - `TokenAmount`: `TokenData.amount`, `maxTokenAmount`, and the token amounts
+    of `TokenBalance` (`confirmedTokens`, `unconfirmedTokens`,
+    `receivedTokens`). `getTestCoin`, `arbitraryOutputsWithin` and
+    `arbitraryPartialTxs` use `Satoshi`.
+
+  **One binary encoding: persist.** `Data.Persist` (the `persist` package) is the
+  only binary serializer of the library. Every type that had `Serial`, `Binary`
+  and `Serialize` instances has one `Persist` instance, which writes the same
+  bytes.
+
+  - The `Serial`, `Binary` and `Serialize` instances are gone, and with them the
+    dependencies on `bytes`, `binary` and `cereal`. Write `runPut (put x)` and
+    `runGet get bytes`, or `encodeSerial` and `decodeSerial`, which stay.
+  - `put` and `get` of persist write a `Word16`, `Word32` and `Word64` in
+    little-endian; use `putBE` and `getBE` for the big-endian form that the
+    `Serial` instances of the library wrote. A list, a string or a `ByteString`
+    of persist has a length of an `Int` in little-endian: the instances of the
+    library keep their old bytes, and so do `getList`, `putList`, `getMaybe`
+    and the other helpers of `Haskoin.Util`.
+  - The errors of a failed read have the text of persist, for example
+    `Failed reading: ...` and `LengthException`, not that of cereal.
+  - `Haskoin.Util.Direct` (`encodeDirect`, `decodeDirect`, `sizeDirect`,
+    `putDirect`, `getDirect`) is removed: a `Persist` instance is the one
+    serializer, and it writes through the buffer of persist. `Haskoin.Util`
+    has `isEmpty`, `lookAhead`, `tryGet`, `getShortBytes` and `putShortBytes`
+    for what persist does not offer.
+  - `customCerealID` of the test helpers is `customPersistID`; `SerialBox`
+    asks for a `Persist` instance only.
+
+  **JSON is written once.**
+
+  - The JSON of a type is written in its `toEncoding` only: `toJSON` of every instance of the
+    library is `encodingToValue . toEncoding`, and the new `encodingToValue` of
+    `Haskoin.Util` gives the `Value` of an encoding (it is an `error`, never a
+    silent value, if the encoding is not valid JSON). The JSON text and its
+    meaning do not change. `TokenCapability` had no `toEncoding` and has one.
+  - The class `MarshalJSON` has no `marshalValue`: define `marshalEncoding` and
+    `unmarshalValue`. `marshalEncoding` has no default any more. The test
+    helpers no longer compare `toJSON` with `toEncoding`, or `marshalValue` with
+    `marshalEncoding`: each is a round trip of the one encoder.
+
+  ### Faster
+
+  **Hashes and small values written into a buffer of their length.**
+  persist's `runPut` starts every value in 64 KiB taken with `malloc`, then
+  shrinks it and leaves it to a finalizer. `headerHash`, `txHash`,
+  `txWitnessHash`, `encodeTx`, the derivation of extended keys and
+  `addressToScriptBS` now write into a buffer of the length they count, with
+  no `malloc` and no finalizer, and the hashes that were written to get their
+  bytes are read straight from them. The bytes are the same.
+
+  - New: `runPutSized`, `runPut` into a buffer of the length given; the length
+    is a guess, and a wrong one costs speed, never the bytes.
+  - New: `hash256FromBytes`, `hash256FromShort`, `hash160FromBytes`,
+    `headerFromBytes` and `word32LEAt`, `word32BEAt`, `word64LEAt`,
+    `word64BEAt`: read a value of fixed size from bytes with one check of the
+    length, without `runGet`.
+
+  ### Removed
+
+  - `stack.yaml` and `flake.nix`: those of [jprupp/haskoin](https://github.com/jprupp/haskoin)
+    build the package.
+  - `Haskoin.Store.*` moved to haskoin-client
+    (<https://github.com/jprupp/haskoin-client>): the data formats of Haskoin
+    Store, its endpoints as warpy values, their JSON and OpenAPI documents, the
+    requests and the HTTP client. The package no longer holds them or their
+    specs, `test/data/store-swagger.yaml` and `scripts/validate-openapi.py`.
+    It keeps `warpy` for the JSON-RPC client of a node, and no longer depends
+    on `time` and `unordered-containers`; its tests no longer depend on
+    `warpy`, `warpy-server`, `warp`, `wai`, `yaml`, `http-types`, `time` and
+    `unordered-containers`.
+  - The package no longer depends on `base64`, `entropy` and `split`, and its
+    tests no longer depend on `base64`: `generateShares` draws its bytes with
+    `getRandomBytes` of crypton (the same operating-system source), and the
+    PSBT text is written and read with the base64 of `ram`, which the package
+    already used. The text and the paths are the same, and `decodePsbtBase64`
+    still refuses a text that is not in the canonical form of the encoder.
+  - Coin selection: the class `Coin` (`coinValue`, `coinInputKind`),
+    `chooseCoins` and `chooseCoinsSink`, with the instance of `TestCoin`
+    of the generators. The estimates of size and fee stay (`InputKind`,
+    `OutputKind`, `guessTxWeight`, `guessTxSize`, `guessTxFee`,
+    `inputWeight`, `outputSize`, `dustThreshold`), with `countMulSig`,
+    `maxStandardTxWeight` and `maxTxSize`. The package no longer depends on
+    `conduit`.
 
   ## [4.0.0] - 2026-12-17
 
@@ -2604,17 +2905,14 @@ changelog-type: markdown
 description: |
   # Haskoin Core
 
-  [![CI](https://github.com/jprupp/haskoin-core/actions/workflows/ci.yml/badge.svg)](https://github.com/jprupp/haskoin-core/actions/workflows/ci.yml)
   [![Hackage](https://img.shields.io/hackage/v/haskoin-core.svg)](https://hackage.haskell.org/package/haskoin-core)
   [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/jprupp/haskoin-core/blob/master/LICENSE)
 
   Haskoin Core is a Bitcoin and Bitcoin Cash library for Haskell. It covers keys,
-  addresses, scripts, transactions, signing, PSBTs and blocks as data, the
-  data formats and the client of [Haskoin Store](https://github.com/jprupp/haskoin-store)
-  (a server that indexes the chain of a node and serves it over a REST API, called
-  "the store" below), and the JSON-RPC and ZeroMQ clients of a full node.
+  addresses, scripts, transactions, signing, PSBTs and blocks as data, and the
+  JSON-RPC and ZeroMQ clients of a full node.
 
-  Apart from its two clients, of the store and of the node, it does no I/O of
+  Apart from its clients of the node, it does no I/O of
   its own: it never opens a socket or writes a file. You can use it in a wallet or
   a block explorer, and bring your own storage. It does not speak to peers,
   keep a chain or validate blocks: a node (bitcoind) does that, and a program
@@ -2632,10 +2930,10 @@ description: |
   - [Concepts](#concepts)
   - [Usage guide](#usage-guide)
     - [Keys](#keys-and-signatures), [extended keys](#extended-keys) and [addresses](#addresses)
-    - [Transactions](#building-and-signing-a-transaction) and [coin selection](#coin-selection-and-fees)
+    - [Transactions](#building-and-signing-a-transaction) and [fees](#size-and-fee-estimation)
     - [PSBT](#psbt) and [Taproot](#taproot)
     - [Bitcoin Cash](#bitcoin-cash) and [CashTokens](#cashtokens)
-    - [A full node](#talking-to-a-full-node) and [Haskoin Store](#haskoin-store)
+    - [A full node](#talking-to-a-full-node)
   - [Module overview](#module-overview)
   - [Security notes](#security-notes)
   - [Development](#development)
@@ -2656,15 +2954,13 @@ description: |
     token-aware CashAddr types.
   - **Scripts and transactions.** Script parsing and serialization, standard templates, BIP-67 sorted multisig;
     building, signing and verifying P2PK, P2PKH, P2SH, multisig, P2WPKH, P2WSH, nested SegWit and Taproot key path
-    spends, and on Bitcoin Cash the spends of coins that hold CashTokens (tokens carried by an output). Coin selection and
-    fee estimates.
+    spends, and on Bitcoin Cash the spends of coins that hold CashTokens (tokens carried by an output). Size and fee
+    estimates.
   - **PSBT.** Versions 0 and 2, with the Taproot fields (BIP-174, BIP-370, BIP-371).
   - **Taproot.** Script trees, output keys, witnesses, control blocks and
     signature hashes (BIP-341, BIP-342).
   - **Blocks and Bloom filters.** Blocks and headers as data: serialization, hashes, the compact
     target, the Merkle root and the subsidy, in ticks too for the one-minute blocks of Bitcoin Cash. BIP-37 Bloom filters.
-  - **Haskoin Store.** The types of its REST API, with their JSON and binary
-    forms, its requests, and a client for it.
   - **Full node.** A JSON-RPC client and a ZeroMQ subscriber of Bitcoin Core
     and Bitcoin Cash Node.
   - **Testing.** QuickCheck generators for the library's types.
@@ -2675,7 +2971,8 @@ description: |
     transactions.** A node does that: run bitcoind (Bitcoin Core or Bitcoin Cash Node) and ask it, with the clients
     of [Talking to a full node](#talking-to-a-full-node).
   - **Address and transaction indexing.** Run [haskoin-store](https://github.com/jprupp/haskoin-store), and talk to it
-    with the client here.
+    with [haskoin-client](https://github.com/jprupp/haskoin-client), which holds the data formats, the endpoints and
+    the client of its REST API.
   - **Signet, output descriptors, Miniscript and MuSig2.**
   - **Schnorr signing and `SIGHASH_UTXOS` on Bitcoin Cash.** `judgeInputs` verifies a Schnorr signature; nothing here
     signs one, and `verifyStdTx` does not read one. ECDSA signs and verifies the spends of coins that hold tokens.
@@ -2713,7 +3010,7 @@ description: |
 
   ### With Cabal or Stack
 
-  With Cabal, add `base`, `bytes` (to serialize values with `runPutS` and `serialize`), `haskoin-core` and `text` to
+  With Cabal, add `base`, `bytewise` (to serialize values with `encode` and `put`), `haskoin-core` and `text` to
   `build-depends`, and run `cabal update` first: Haskoin Core needs a recent secp256k1-haskell, and a stale package
   index makes the build fail with a dependency error.
 
@@ -2722,19 +3019,19 @@ description: |
   [latest version from Hackage](https://hackage.haskell.org/package/haskoin-core).
 
   ```yaml
-  resolver: nightly-2026-10-28
+  resolver: nightly-2026-12-31
   extra-deps:
-    - haskoin-core-4.0.0
-    - secp256k1-haskell-3.1.2
-    - warpy-0.1.0
+    - bytewise-0.1.0
+    - haskoin-core-5.0.0
+    - secp256k1-haskell-3.3.0
+    - warpy-0.2.0
   ```
 
   ### With Nix
 
-  The repository has a flake. To use the package from another flake, add
-  `inputs.haskoin-core.url = "github:jprupp/haskoin-core";` and take
-  `haskoin-core.packages.${system}.default`. The flake names the project's binary cache,
-  `https://packages.haskoin.com/nix`; Nix uses it only for a user it trusts, or with `--accept-flake-config`.
+  To use Haskoin Core from another flake, add
+  `inputs.haskoin.url = "git+https://github.com/jprupp/haskoin?submodules=1";` and take
+  `haskoin.packages.${system}.haskoin-core`.
 
   ## Quick start
 
@@ -2742,8 +3039,10 @@ description: |
   wallet.
 
   ```haskell
+  {-# LANGUAGE DataKinds #-}
   {-# LANGUAGE OverloadedRecordDot #-}
   {-# LANGUAGE OverloadedStrings #-}
+  {-# LANGUAGE TypeApplications #-}
 
   module Main (main) where
 
@@ -2764,12 +3063,12 @@ description: |
     -- The remaining steps only need the public key.
     receiving <- either fail pure (derivePubPath ("m/0" :: SoftPath) accountPub)
     (address, _publicKey) <- either fail pure (deriveWitnessAddr receiving (idx 0))
-    print (addrToText btc address)
-    -- => Just "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+    print (addrToText @'Btc address)
+    -- => "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
   ```
 
-  The address is the one that [BIP-84](https://github.com/bitcoin/bips/blob/master/bip-0084.mediawiki)
-  publishes for this mnemonic.
+  `@'Btc` names the network: Bitcoin mainnet (see [Networks](#networks)). The address is the one that
+  [BIP-84](https://github.com/bitcoin/bips/blob/master/bip-0084.mediawiki) publishes for this mnemonic.
 
   ## Concepts
 
@@ -2786,24 +3085,53 @@ description: |
 
   ### Networks
 
-  A `Network` is a record of the parameters of one chain. Functions that depend on
-  the chain take one as their first argument.
+  The network is a type. Each chain is a constructor of `Net`, which you write with `DataKinds`, as `'Btc`. A type that
+  depends on the chain carries it: `Address 'Btc`, `Tx 'Bch`, `Block 'BtcTest4`. An address of Bitcoin Cash does not
+  fit where one of Bitcoin is expected, and the compiler says so.
 
-  | Value        | Chain                 | Name for `netByName` |
-  | ------------ | --------------------- | -------------------- |
-  | `btc`        | Bitcoin mainnet       | `btc`                |
-  | `btcTest`    | Bitcoin testnet3      | `btctest`            |
-  | `btcTest4`   | Bitcoin testnet4      | `btctest4`           |
-  | `btcRegTest` | Bitcoin regtest       | `btcreg`             |
-  | `bch`        | Bitcoin Cash mainnet  | `bch`                |
-  | `bchTest3`   | Bitcoin Cash testnet3 | `bchtest3`           |
-  | `bchTest4`   | Bitcoin Cash testnet4 | `bchtest4`           |
-  | `bchChip`    | Bitcoin Cash chipnet  | `bchchip`            |
-  | `bchRegTest` | Bitcoin Cash regtest  | `bchreg`             |
+  | Type          | Chain                 | Name for `netByName` | Record       |
+  | ------------- | --------------------- | -------------------- | ------------ |
+  | `'Btc`        | Bitcoin mainnet       | `btc`                | `btc`        |
+  | `'BtcTest`    | Bitcoin testnet3      | `btctest`            | `btcTest`    |
+  | `'BtcTest4`   | Bitcoin testnet4      | `btctest4`           | `btcTest4`   |
+  | `'BtcRegTest` | Bitcoin regtest       | `btcreg`             | `btcRegTest` |
+  | `'Bch`        | Bitcoin Cash mainnet  | `bch`                | `bch`        |
+  | `'BchTest3`   | Bitcoin Cash testnet3 | `bchtest3`           | `bchTest3`   |
+  | `'BchTest4`   | Bitcoin Cash testnet4 | `bchtest4`           | `bchTest4`   |
+  | `'BchChip`    | Bitcoin Cash chipnet  | `bchchip`            | `bchChip`    |
+  | `'BchRegTest` | Bitcoin Cash regtest  | `bchreg`             | `bchRegTest` |
 
-  `btcTest`, Bitcoin testnet3, is deprecated: using it gives a warning when you compile. Bitcoin Core has deprecated
-  it in favour of testnet4, and will remove it. Use `btcTest4` instead. `btcTest` is still in `allNets` and
-  `netByName` finds it; a later major version will remove it. `bchTest3` is not deprecated.
+  A function that needs what the chain decides (the prefixes of addresses, SegWit, the fork id) has the constraint
+  `KnownNetwork n`. It takes no network argument: you choose `n` with a type application, as in
+  `textToAddr @'Btc text`, or by the type of a value you pass it, such as a `Tx 'Btc`. `addrToText` therefore always
+  gives a text. A function that makes a SegWit address, such as `xPubWitnessAddr`, needs a chain with SegWit, and
+  does not compile for `'Bch`.
+
+  A `Network n` is a record of the parameters of one chain. `network @'Btc` gives it, and so does a value such as `btc`.
+  You can read it and cannot change it (see [Record fields](#record-fields)); the one setting is
+  `setFasterBlocksTime`, for a test network of Bitcoin Cash. Only a few functions take the record as an argument: those
+  that read `fasterBlocksTime` (see [Blocks and headers](#blocks-and-headers)), and the ones that encode keys and
+  signatures (see [Serialization](#serialization)). A function whose type names `n` nowhere else takes a `proxy n`
+  instead, and then `btc` or `bch` works as the argument.
+
+  To choose the network at run time, from a flag or a file, look it up by name and open it once, at the top of the
+  program. The code inside `withNetwork` works for any network, and has its `KnownNetwork n`:
+
+  ```haskell
+  -- The name and the CashAddr prefix of a network read from a string.
+  some <- maybe (fail "unknown network") pure (netByName "bchtest4")
+  withNetwork some $ \(net :: Network n) -> do
+    print (net.name, net.cashAddrPrefix)
+    -- => ("bchtest4",Just "bchtest")
+    print (fmap addrToText (textToAddr @n "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"))
+    -- => Nothing
+  ```
+
+  This example needs `ScopedTypeVariables` and `TypeApplications`, which GHC2021 turns on.
+
+  `'BtcTest`, Bitcoin testnet3, is deprecated: the value `btcTest` gives a warning when you compile. Bitcoin Core has
+  deprecated it in favour of testnet4, and will remove it. Use `'BtcTest4` instead. `'BtcTest` is still in `allNets` and
+  `netByName` finds it; a later major version will remove it. `'BchTest3` is not deprecated.
 
   The constants of each network are those of the reference node: Bitcoin Core
   32.1 for Bitcoin and Bitcoin Cash Node 29.2.0 for Bitcoin Cash, which the field
@@ -2814,7 +3142,7 @@ description: |
   exception is `fasterBlocksTime`, the median time past from which the blocks of
   Bitcoin Cash are one minute apart (May 2027), since it changes the subsidy that
   a program reading the chain states: see [Blocks and headers](#blocks-and-headers).
-  `bchChip` shares the genesis block and the magic of `bchTest4`, so neither tells the two apart:
+  `'BchChip` shares the genesis block and the magic of `'BchTest4`, so neither tells the two apart:
   ask a node which chain it runs.
 
   ### Record fields
@@ -2827,6 +3155,10 @@ description: |
   -- => ("btc",0)
   print (map (.value) btc.genesisTx.outputs)
   -- => [5000000000]
+
+  -- The record of a network named by its type.
+  print ((network :: Network 'Bch).bip44Coin)
+  -- => 145
   ```
 
   Many records share field names. `Tx` and `Psbt` both have `inputs`, for example.
@@ -2853,21 +3185,25 @@ description: |
 
   ### Amounts
 
-  Amounts are satoshi, as `Word64`.
+  Amounts are satoshi, as `Satoshi`, a newtype of `Word64` (`.get` gives the number;
+  `<>` adds two amounts). An amount of CashTokens is a `TokenAmount`, which cannot be
+  mixed with satoshi.
 
   ### Serialization
 
-  Most types have `Serial` instances, from the
-  [bytes](https://hackage.haskell.org/package/bytes) package, and also `Binary` and
-  `Serialize` instances, and `ToJSON` and `FromJSON` instances for JSON. Public
-  keys, signatures and output scripts are among them. The encoding of some types
-  depends on the network, so they have `Marshal` or `MarshalJSON` instances
-  instead, which take the `Network` as their first argument. `XPrvKey`,
-  `XPubKey`, `PrivateKey`, `Address`, `TxSignature` and `ScriptInput` are those.
+  Most types have a `Serial` instance, from the
+  [bytewise](https://github.com/jprupp/bytewise) package, which is the only binary
+  serializer of the library, and `ToJSON` and `FromJSON` instances for JSON. Public
+  keys, signatures and output scripts are among them. A type that carries its
+  network in its type, such as `Address n`, has those instances for every
+  `KnownNetwork n`. The encoding of some other types depends on the network but does not carry it in the type, so
+  they have `Marshal` or `MarshalJSON` instances instead, which take the
+  `Network n` as their first argument. `XPrvKey`, `XPubKey`, `PrivateKey`,
+  `TxSignature` and `ScriptInput` are those.
 
   | Task                | Encode                     | Decode                       |
   | ------------------- | -------------------------- | ---------------------------- |
-  | Binary              | `runPutS (serialize x)`    | `runGetS deserialize bytes`  |
+  | Binary              | `encode x`                 | `decode bytes`               |
   | Binary, whole input | `encodeSerial x`           | `decodeSerial bytes`         |
   | Binary with network | `marshal net x`            | `unmarshal net bytes`        |
   | Hexadecimal         | `encodeHex bytes`          | `decodeHex text`             |
@@ -2875,15 +3211,16 @@ description: |
   | JSON with network   | `marshalJSON net x`        | `unmarshalJSON net json`     |
 
   `decodeSerial` and `unmarshal` fail when bytes are left over after the value,
-  and `decodeTx` does the same for a transaction. `runGetS deserialize` reads a
-  value from the start of the bytes and ignores the rest.
+  and `decodeTx` does the same for a transaction. `decode` (that is, `runGet get`) reads a
+  value from the start of the bytes and ignores the rest. `encode` writes a value in one buffer of its exact
+  length, which `byteSize` gives.
 
   `decodeTx` reads a transaction as Bitcoin Core reads one from a peer: a zero after the version is the marker of
   BIP-144, and not an input count. `decodeLegacyTx` reads the old format only.
 
-  `encodeSerial` and `decodeSerial` are the fastest way to write and read a value: they use one buffer of the exact
-  length. Keep `runPutS (serialize x)` and `runGetS deserialize` for a value that is part of a longer stream.
-  `Haskoin.Util.Direct` has the functions behind this, for your own types. A value that is written and read is equal
+  Keep `runPut (put x)` and `runGet get` for a value that is part of a longer stream. `put` and `get` of the
+  `Word16`, `Word32` and `Word64` of bytewise are little-endian: use `putBE` and `getBE` for big-endian.
+  A value that is written and read is equal
   to itself: the `==` of a `Tx` looks at what is written, so a transaction with no witness list and one with a list of
   empty stacks are the same.
 
@@ -2897,9 +3234,10 @@ description: |
 
   The examples below are fragments of `main` in the [Quick start](#quick-start) program, after the line that makes
   `master`. Paste one in place of the end of `main` to run it. If an example starts with `import` lines, add them to the
-  top of the file. A `-- =>` comment shows what the line above it prints. Some examples need
+  top of the file. A `-- =>` comment shows what the line above it prints. The Quick start turns on `DataKinds` and
+  `TypeApplications`, which the examples use for the network. Some examples need
   `{-# LANGUAGE DuplicateRecordFields #-}`, which lets them build a record by its fields when another record with a
-  field of the same name is in scope, and `import Data.Bytes.Put (runPutS)` with `import Data.Bytes.Serial (serialize)`.
+  field of the same name is in scope, and `import Data.Bytewise (put, runPut)`.
 
   ### Keys and signatures
 
@@ -2921,8 +3259,12 @@ description: |
   -- => PrivateKey {key = <redacted>, compress = True}
   print (toWif btc private)
   -- => "KwDiBf89QgGbjEhKnhXJuH7LrciVrZi3qYjgd9M7rFU73sVHnoWn"
-  print (addrToText btc (pubKeyAddr public))
-  -- => Just "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH"
+  print (addrToText @'Btc (pubKeyAddr public))
+  -- => "1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH"
+
+  -- A SegWit address takes a CompressedKey: toCompressed refuses an uncompressed key.
+  print (addrToText @'Btc . pubKeyWitnessAddr <$> toCompressed public)
+  -- => Just "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
 
   -- Sign and verify a hash.
   let digest = doubleSHA256 bytes
@@ -2954,8 +3296,8 @@ description: |
   -- The account's public key derives all its receiving addresses.
   receiving <- either fail pure (derivePubPath ("m/0" :: SoftPath) accountPub)
   addresses <- either fail pure (map (\(address, _, _) -> address) <$> deriveWitnessAddrs receiving (idx 0))
-  print (map (addrToText btc) (take 2 addresses))
-  -- => [Just "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",Just "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"]
+  print (map (addrToText @'Btc) (take 2 addresses))
+  -- => ["bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu","bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g"]
   ```
 
   Pick the address function that matches the wallet standard:
@@ -2968,8 +3310,9 @@ description: |
   | BIP-86   | Taproot               | `m/86'/0'/0'` | `deriveTaprootAddr`       | `deriveTaprootAddrs`       |
 
   A list of addresses runs from the index given to the last, 2^31 - 1, and
-  ends there: take the prefix you need. The two functions of BIP-49 take the network
-  first, and return `Left` on a network without SegWit. The two functions of BIP-86 give the
+  ends there: take the prefix you need. The two functions of BIP-49 take
+  the network from the type (`deriveCompatWitnessAddr @'Bch` gives `Left`, as that chain has no SegWit). The functions of
+  BIP-84 and BIP-86 do not compile for `'Bch`. The two functions of BIP-86 give the
   Taproot address of a single key, spent by its key path (see [Taproot](#taproot)).
 
   `xPrvExport` and `xPubExport` write the standard `xprv` and `xpub` forms.
@@ -2993,21 +3336,25 @@ description: |
   ```haskell
   let text = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 
-  print (textToAddr btc text)
+  print (textToAddr @'Btc text)
   -- => Just (WitnessPubKeyAddress {hash160 = "c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2"})
 
   -- An address of another network is refused.
-  print (textToAddr bch text)
+  print (textToAddr @'Bch text)
   -- => Nothing
 
   -- The output script an address pays to.
-  print (encodeHex <$> (addressToScriptBS =<< textToAddr btc text))
+  print (encodeHex <$> (addressToScriptBS =<< textToAddr @'Btc text))
   -- => Just "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2"
   ```
 
-  `textToAddr` and `addrToText` handle every address format of a network.
+  `textToAddr` and `addrToText` handle every address format of a network. `textToAddr` gives an `Address n` of the
+  network you ask for, and `Nothing` for the text of another one.
   `textToAddr` refuses white space around the address, as `fromWif` does.
   `addrToBase58`, `addrToBech32` and `addrToCash` each write one chosen format.
+  A server that writes many addresses can skip the `Text`: `addrToUtf8` gives the same characters as a
+  `ByteString`, `addrBuilder` writes them straight into a `Builder`, and `addrJson` and `addrJsonBytes` write the
+  quoted JSON string, which is also what the `ToJSON` instance writes.
 
   ### Scripts
 
@@ -3022,7 +3369,7 @@ description: |
   let multisig = sortMulSig (PayMulSig [keyA, keyB] 2)
 
   -- The address can fail, because a P2SH redeem script holds at most 520 bytes.
-  print (addrToText btc <$> payToScriptAddress multisig)
+  print (addrToText @'Btc <$> payToScriptAddress multisig)
   ```
 
   `payToWitnessScriptAddress` and `payToNestedScriptAddress` give the P2WSH and
@@ -3036,35 +3383,36 @@ description: |
   ```haskell
   -- The key at m/84'/0'/0'/0/0 and its address.
   key <- either fail pure (derivePath ("m/84'/0'/0'/0/0" :: DerivPath) master)
-  let address = xPubWitnessAddr (deriveXPubKey key)
+  let address = xPubWitnessAddr @'Btc (deriveXPubKey key)
 
   -- The coin to spend, and the transaction that paid it. Both are made up.
   -- The coin holds 100,000 satoshi.
   coinScript <- maybe (fail "no output script") pure (addressToOutput address)
-  let amount = 100000
-      fundingInput = TxIn (OutPoint "1111111111111111111111111111111111111111111111111111111111111111" 0) "" 0xffffffff
-      funding = Tx 2 [fundingInput] [TxOut amount (encodeSerial coinScript)] [] 0
+  let amount = Satoshi 100000
+      fundingInput =
+        TxIn (OutPoint "1111111111111111111111111111111111111111111111111111111111111111" 0) "" finalSequence
+      funding = Tx 2 [fundingInput] [TxOut amount (encodeSerial coinScript)] [] noLockTime
       coin = OutPoint (txHash funding) 0
 
   -- Pay 99,000 satoshi. The 1,000 satoshi left over are the fee.
   unsigned <-
     either fail pure $
-      buildAddrTx btc [coin] [("bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g", 99000)]
+      buildAddrTx @'Btc [coin] [("bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g", Satoshi 99000)]
 
   -- SigInput describes the coin: its script, its amount, its tokens (none:
   -- tokens exist only on Bitcoin Cash), the outpoint, the hash type, and the
   -- redeem script.
   signed <-
     either fail pure $
-      signTx btc unsigned [SigInput coinScript amount Nothing coin sigHashAll Nothing] [key.key]
+      signTx unsigned [SigInput coinScript amount Nothing coin sigHashAll Nothing] [key.key]
 
-  print (verifyStdTx btc signed [(coinScript, amount, Nothing, coin)])
+  print (verifyStdTx signed [(coinScript, amount, Nothing, coin)])
   -- => True
   print (txVirtualSize signed)
   -- => 110
 
   -- This hexadecimal form is what you broadcast.
-  print (encodeHex (runPutS (serialize signed)))
+  print (encodeHex (runPut (put signed)))
   -- => "01000000000101..."
   ```
 
@@ -3091,15 +3439,13 @@ description: |
   For multisig, each signer can call `signTx` with their own keys. `mergeTxs`
   combines the results for legacy inputs. For SegWit multisig, use a [PSBT](#psbt).
 
-  ### Coin selection and fees
+  ### Size and fee estimation
 
-  Make your coin type an instance of `Coin` (`coinValue` and `coinInputKind`). The library then picks coins and
-  estimates the fee from the kinds of the inputs and outputs: `chooseCoins target feeRate outputs True coins` gives
-  the chosen coins and the change to send back to yourself, `guessTxSize` and `guessTxFee` the size in virtual bytes
-  and the fee in satoshi for a feeRate in satoshi per virtual byte. `chooseCoins` takes the coins in the order of the
-  list, so sort them the way you prefer first, and the output list must include the change output. A change below the
-  `dustThreshold` of its output kind is not relayed by nodes: leave it to the fee. The estimates are upper bounds, since
-  they count 72 bytes per signature. See `InputKind` and `OutputKind` in `Haskoin.Transaction.Builder`.
+  `guessTxSize` and `guessTxFee` give the size in virtual bytes and the fee in satoshi of a transaction from the kinds
+  of its inputs and outputs, for a feeRate in satoshi per virtual byte. A change below the `dustThreshold` of its
+  output kind is not relayed by nodes: leave it to the fee. The estimates are upper bounds, since they count 72 bytes
+  per signature. See `InputKind` and `OutputKind` in `Haskoin.Transaction.Builder`. The library does not choose
+  coins: that is the job of the wallet.
 
   ### PSBT
 
@@ -3122,10 +3468,10 @@ description: |
 
   -- Signer: read the text, and sign every input the keys can sign.
   received <- either fail pure (decodePsbtBase64 shared)
-  signedPsbt <- either fail pure (signPsbt btc (keySigner key.key) received)
+  signedPsbt <- either fail pure (signPsbt (keySigner key.key) received)
 
   -- Finalizer and extractor: check the signatures and build the transaction.
-  finalized <- either fail pure (finalizePsbt btc signedPsbt)
+  finalized <- either fail pure (finalizePsbt signedPsbt)
   extracted <- either fail pure (psbtTransaction finalized)
 
   -- RFC 6979 signatures are deterministic, so this is the same transaction.
@@ -3164,18 +3510,18 @@ description: |
   -- Nothing means that the output has no script tree.
   output <- either fail pure (taprootScriptOutput (TaprootOutput internalKey Nothing))
 
-  print (addrToText btc =<< outputAddress btc output)
+  print (addrToText @'Btc <$> outputAddress output)
   -- => Just "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr"
 
   -- Spend a made-up coin of 100,000 satoshi by its key path.
   let coin = OutPoint "1111111111111111111111111111111111111111111111111111111111111111" 0
-      unsigned = buildTx [coin] [(output, 99000)]
+      unsigned = buildTx @'Btc [coin] [(output, Satoshi 99000)]
 
   signed <-
     either fail pure $
-      signTx btc unsigned [SigInput output 100000 Nothing coin sigHashDefault Nothing] [key.key]
+      signTx unsigned [SigInput output (Satoshi 100000) Nothing coin sigHashDefault Nothing] [key.key]
 
-  print (verifyStdTx btc signed [(output, 100000, Nothing, coin)])
+  print (verifyStdTx signed [(output, Satoshi 100000, Nothing, coin)])
   -- => True
   ```
 
@@ -3192,27 +3538,26 @@ description: |
 
   ### Bitcoin Cash
 
-  Pass `bch` wherever the examples above pass `btc`. A few things differ.
+  Use `'Bch` wherever the examples above use `'Btc`. A few things differ.
 
   ```haskell
   -- The BIP-44 coin type of Bitcoin Cash is 145.
   key <- either fail pure (derivePath ("m/44'/145'/0'/0/0" :: DerivPath) master)
-  let address = xPubAddr (deriveXPubKey key)
+  let address = xPubAddr @'Bch (deriveXPubKey key)
 
   -- addrToText writes CashAddr on Bitcoin Cash, and textToAddr reads both forms.
-  print (addrToText bch address)
-  -- => Just "bitcoincash:qqyx49mu0kkn9ftfj6hje6g2wfer34yfnq5tahq3q6"
-  print (addrToBase58 bch address)
+  print (addrToText address)
+  -- => "bitcoincash:qqyx49mu0kkn9ftfj6hje6g2wfer34yfnq5tahq3q6"
+  print (addrToBase58 address)
   -- => Just "1mW6fDEMjKrDHvLvoEsaeLxSCzZBf3Bfg"
-
-  -- SegWit addresses do not exist on Bitcoin Cash.
-  print (addrToText bch (xPubWitnessAddr (deriveXPubKey key)))
-  -- => Nothing
   ```
 
+  SegWit addresses do not exist on Bitcoin Cash, so the functions that make one, such as `xPubWitnessAddr`, do not
+  compile for `'Bch`.
+
   - **Nested SegWit.** A nested SegWit address is an ordinary P2SH address, so it has a valid text on Bitcoin
-    Cash, but any miner can take the coins sent to it. The functions that make one take the network and give
-    no address where it has no SegWit.
+    Cash, but any miner can take the coins sent to it. The functions that make one take the network from
+    the type and give no address where it has no SegWit.
   - **Redeem scripts.** A P2SH redeem script holds at most 520 bytes in this library, on every network, although
     Bitcoin Cash allows more since May 2025. A longer script, such as a multisig of 16 to 20 keys, gets no address
     and its coins are not signed or verified here.
@@ -3246,9 +3591,9 @@ description: |
       \76a9146e0810ceea13412b73feb41566a3d2d0ce54e10188ac"
 
   -- The address is that of the locking script, in its plain form.
-  let address = either error id (scriptToAddressBS bch field)
-  print (addrToText bch address)
-  -- => Just "bitcoincash:qphqsyxwagf5z2mnl66p2e4r6tgvu48pqyhmvay0uy"
+  let address = either error id (scriptToAddressBS @'Bch field)
+  print (addrToText address)
+  -- => "bitcoincash:qphqsyxwagf5z2mnl66p2e4r6tgvu48pqyhmvay0uy"
 
   -- The tokens.
   let tokens = either error fst (splitTokenData field)
@@ -3279,7 +3624,7 @@ description: |
   -- => 312500000
 
   -- The Merkle root of the genesis block is its one transaction's id.
-  print (buildMerkleRoot (map txHash (genesisBlock btc).txs) == Right btc.genesisHeader.merkle)
+  print (buildMerkleRoot (map txHash (genesisBlock @'Btc).txs) == Right btc.genesisHeader.merkle)
   -- => True
   ```
 
@@ -3292,8 +3637,8 @@ description: |
   From May 2027 the blocks of Bitcoin Cash are one minute apart instead of ten (CHIP-2025-03 "Faster Blocks").
   What was counted in blocks is then counted in *ticks*, seconds of the target time between blocks, so that the
   subsidy halves at the same ticks as before. `blockSubsidy`, `blockTicks` and `blockInterval` of
-  `Haskoin.Network.Ticks` take the network and the height at which a chain switched, which `fasterBlocksHeight`
-  finds; the module header explains how.
+  `Haskoin.Network.Ticks` take the `Network n` record, since they read `fasterBlocksTime`, and the height at which a
+  chain switched, which `fasterBlocksHeight` finds; the module header explains how.
 
   ### Talking to a full node
 
@@ -3325,7 +3670,7 @@ description: |
           (_, Right (BlockHashNotice h)) -> call node (getBlockRaw h) >>= either failed (print . B.length)
           _ -> pure ()
         Ended _ -> pure ()
-  _ <- zmqFollow btc (TcpEndpoint "127.0.0.1" 28332) [HashBlock, HashTx] stopAfter onEvent
+  _ <- zmqFollow @'Btc (TcpEndpoint "127.0.0.1" 28332) [HashBlock, HashTx] stopAfter onEvent
   ```
 
   Each RPC method is a typed value, run alone with `call` or with others in one request with `runBatch`; any other
@@ -3333,47 +3678,6 @@ description: |
   `Haskoin.Bitcoind.Zmq` say how a call fails, where the two nodes differ, and which topics they publish.
   `Haskoin.Bitcoind.Local` finds the node of the user from its files, as the node's own `bitcoin-cli` would, and
   `Haskoin.Bitcoind.Zmq.Discover` asks that node where it publishes its topics.
-
-  ### Haskoin Store
-
-  [Haskoin Store](https://github.com/jprupp/haskoin-store) indexes the chain of
-  a node and serves it over a REST API. These modules hold what a program needs to talk to it. They are
-  separate imports: `import Haskoin` does not bring them in.
-
-  - `Haskoin.Store.Data`: the types that the server answers with (blocks, transactions, balances, unspent
-    outputs, extended public keys, health checks, events and the Blockchain.info compatible formats), with their
-    JSON. The types that the server keeps in its database also have a binary encoding, for the server's own use.
-  - `Haskoin.Store.WebCommon`: the requests of the API, one type per endpoint, with their parameters.
-  - `Haskoin.Store.Api` and its submodules: the endpoints of the API as values of
-    [warpy](https://github.com/jprupp/warpy), an HTTP API framework by the same maintainer in which an endpoint is
-    a plain value that the server routes, the client calls and the OpenAPI file documents.
-  - `Haskoin.Store.Api.Client`: the client.
-
-  ```haskell
-  import Haskoin.Store.Api.Addresses (getAddrBalance)
-  import Haskoin.Store.Api.Client
-  import Haskoin.Store.WebCommon (GetAddrBalance (..))
-
-  -- the requests go to https://api.haskoin.com/btc/...
-  Right store <- newStoreClient (storeConfig btc "https://api.haskoin.com/")
-  addr <- maybe (fail "not an address") pure (textToAddr btc "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
-  balance <- storeCall store (getAddrBalance store.network) (GetAddrBalance addr)
-  ```
-
-  The client appends the name of the network to the host, as in the layout of api.haskoin.com. `storeBatch` splits a
-  long list of addresses or transactions into several requests, `storeEach` and `storeStrict` read an answer that
-  comes in parts, and `storeEvents` calls a function with each new block and each transaction that enters or
-  leaves the mempool. A client may be set to recover from a busy store (`recovery`). The module header of
-  `Haskoin.Store.Api.Client` has the details, including a store on a Unix socket.
-
-  `GetHealth` reads `/health`, a `Health`: `h.ok`, whether the store is fit to serve, `h.degraded`, whether it is
-  fit but a check is degraded, `h.text` for people, and `h.checks`. The header of `Haskoin.Store.Data` has the
-  rules for clients. The JSON of every type, for a client in another language, is in
-  [`swagger.yaml`](https://github.com/jprupp/haskoin-store/blob/master/swagger.yaml) in the haskoin-store repository.
-
-  On Bitcoin Cash an output can hold tokens: `scriptTokens net script` reads them from the script of a
-  `StoreOutput`, a `StoreInput` or an `Unspent`, and the token requests are `GetAddrTokens`, `GetTokenHolders`,
-  `GetTokenUnspent` and `GetTokenTxs`.
 
   ## Module overview
 
@@ -3392,7 +3696,6 @@ description: |
   | `Haskoin.Script`                | Scripts, standard templates, signature hashes and CashTokens          |
   | `Haskoin.Transaction`           | Transaction types, builder, signing, SegWit, Taproot and PSBT         |
   | `Haskoin.Util`                  | Hexadecimal helpers, `Marshal` and small utilities                    |
-  | `Haskoin.Util.Direct`           | Serializers run straight on a buffer (separate)                       |
   | `Haskoin.Util.Arbitrary`        | QuickCheck generators such as `arbitraryTx` (separate)                |
   | `Haskoin.Bitcoind.Rpc`          | The JSON-RPC client of Bitcoin Core and Bitcoin Cash Node (separate)  |
   | `Haskoin.Bitcoind.Zmq`          | The ZeroMQ subscriber of the same nodes (separate)                    |
@@ -3400,19 +3703,6 @@ description: |
   | `Haskoin.Bitcoind.Config`       | `bitcoin.conf` read by the rules of either node (separate)            |
   | `Haskoin.Bitcoind.Local`        | The user's own node, found from its files and probed (separate)       |
   | `Haskoin.Bitcoind.Zmq.Discover` | The ZeroMQ sockets of a node, or the lines to add (separate)          |
-  | `Haskoin.Store.Data`            | The types of Haskoin Store and their JSON (separate)                  |
-  | `Haskoin.Store.WebCommon`       | The requests of the API of Haskoin Store (separate)                   |
-  | `Haskoin.Store.Api`             | The endpoints of the store's API as values of warpy (separate)        |
-  | `Haskoin.Store.Api.Client`      | The client of the store's API over warpy (separate)                   |
-  | `Haskoin.Store.Api.Errors`      | The one error type of the store's API (separate)                      |
-  | `Haskoin.Store.Api.Params`      | The parameters of the API as codecs (separate)                        |
-  | `Haskoin.Store.Api.Json`        | The JSON of the API as codecs with their schemas (separate)           |
-  | `Haskoin.Store.Api.Json.Binfo`  | The same for the Blockchain.info API (separate)                       |
-  | `Haskoin.Store.Api.Docs`        | The words of the API's documentation, as values (separate)            |
-
-  The endpoints themselves are in `Haskoin.Store.Api.Addresses`, `.Blocks`, `.Transactions`, `.XPubs`, `.Mempool`,
-  `.Health` and `.Events`, one group each, and in `Haskoin.Store.Api.Binfo` for the Blockchain.info form. The header of
-  `Haskoin.Store.Api` lists them.
 
   ## Security notes
 
@@ -3420,7 +3710,7 @@ description: |
   test network before you use it on mainnet.
 
   - **Randomness.** Create keys and mnemonics with a cryptographic source, such as
-    `getEntropy` from the entropy package. Never use `System.Random`.
+    `getRandomBytes` of `Crypto.Random` in crypton. Never use `System.Random`.
   - **Secrets in logs.** `PrivateKey` and `XPrvKey` show as `<redacted>` and have no
     `Read` instance. `toWif` and `xPrvExport` write a key out on purpose. A bare
     `SecKey`, such as the `key` field of a `PrivateKey`, shows as `SecKey <redacted>` too. The
@@ -3443,69 +3733,26 @@ description: |
   - **Untrusted text.** The cost of `decodeBase58` and `decodeBase58Check` grows
     with the square of the input length. Limit the length of input you pass to them
     directly. The address and key decoders of the library already do.
-    `cash32decode` reads data of any length by design, and holds hundreds of
-    bytes for each character: limit its input too.
+    `cash32decode` reads data of any length by design: limit its input too.
 
   ## Development
 
-  Clone the repository, and `haskell-dev` from [jprupp/tools](https://github.com/jprupp/tools). `haskell-dev` is
-  a script that builds, tests and checks the documentation in the Nix development shell of the flake
-  (`nix develop`: GHC with every dependency, cabal-install and hpack). Put its folder on your `PATH`, for example in
-  `~/.bashrc`:
-
-  ```sh
-  git clone https://github.com/jprupp/haskoin-core.git
-  git clone https://github.com/jprupp/tools.git ~/Source/tools
-  echo 'export PATH="$HOME/Source/tools:$PATH"' >> ~/.bashrc
-  ```
-
-  Then run it from the top folder of haskoin-core:
-
-  ```sh
-  haskell-dev test                                # build, then run all the tests
-  haskell-dev test Psbt                           # the specs with Psbt in their module name
-  haskell-dev test --match "/Haskoin.Block/merkle trees/"  # one path, in one process
-  haskell-dev test --seed 12345                   # run a failure again
-  haskell-dev test --jobs 4                       # fewer processes, to save memory
-  haskell-dev build                               # build without optimisation
-  haskell-dev docs                                # build the documentation and check its comments
-  ```
-
-  `test` builds first, and runs the tests in several processes at once. When a test fails, the output gives the seed:
-  run the test again alone with `--seed` and `--match` on its path.
+  Follow the [Haskoin development guide](https://github.com/jprupp/haskoin/blob/master/DEVELOPMENT.md).
+  In `repos/haskoin-core`, run `haskell-dev test`. For the PSBT specs alone, run `haskell-dev test Psbt`.
 
   A property of the tests runs 10 random cases, not the 100 of QuickCheck (`test/SpecHook.hs`), and a behaviour
-  that takes a network runs on one network of each chain, `btc` and `bch` (`test/Chains.hs`). The tests state the
-  edges as examples: the boundaries, each kind of value with code of its own, the vectors of the specifications and
+  that depends on the network runs on one network of each chain, `'Btc` and `'Bch` (`test/Chains.hs`). The tests state
+  the edges as examples: the boundaries, each kind of value with code of its own, the vectors of the specifications and
   of the reference nodes, which are in `data/`. The tests use [hspec](https://hspec.github.io/). When you add a
   kind of value to a generator of `Haskoin.Util.Arbitrary`, add it to the list in
   `test/Haskoin/Util/ArbitrarySpec.hs`.
 
   Some tests check the library against a real node on regtest, Bitcoin Core 32.1 and Bitcoin Cash Node 29.2.0,
-  started by [testbed](https://github.com/jprupp/testbed) as plain processes or in rootless
-  [Podman](https://podman.io/); the header of `test/Nodes.hs` says which. The SHA-256 kernel in C has a check of its
-  own, `cbits/check/run.sh`, which runs it under the sanitizers of the C compiler.
-
-  `package.yaml` is the source of the package description. Change it rather than
-  `haskoin-core.cabal`, which [hpack](https://github.com/sol/hpack) generates.
-
-  ### Before a release
-
-  `nix build` and `nix flake check` run the whole test suite, and so do Stack and Cabal; they are for the
-  code freeze before a release, with `haskell-dev` kept for the daily loop. Nix sees only the files that git
-  knows: `git add -N` a new file before a build.
-
-  ```sh
-  stack build                                         # build the library as released, with optimisation
-  stack test                                          # run all the tests
-  stack test --test-arguments='--match "Slip39"'      # run the tests of one module
-  stack haddock --no-haddock-deps                     # build the API documentation
-  cabal build && cabal test                           # the same with Cabal
-  ```
-
-  On NixOS, or with `stack --nix`, the `nix` section of `stack.yaml` provides libsecp256k1. Do not mix the two kinds of
-  build in one folder: when no source has changed, Stack keeps the objects of the other build, and a plain
-  `stack build` right after `haskell-dev build` gives a library without optimisation.
+  started by [testbed](https://github.com/jprupp/testbed). With Stack or Cabal, testbed gets both nodes with
+  rootless [Podman](https://podman.io/), and nothing else has to be installed. Without Podman these tests are
+  pending, or fail if `TESTBED_NO_SKIP=1` is set; the header of `test/Nodes.hs` says how to run your own nodes.
+  The SHA-256 kernel in C has a check of its own, `cbits/check/run.sh`, which runs it under the sanitizers of the
+  C compiler.
 
   ### Benchmarks
 
@@ -3514,11 +3761,11 @@ description: |
   with `haskell-dev`, which builds without optimisation.
 
   ```sh
-  stack bench                                                 # at -O1, as the package builds by default
-  stack bench --ghc-options -O2                               # at -O2
-  stack bench --benchmark-arguments '-p /All.serial/'         # one group
-  stack bench --benchmark-arguments '--csv before.csv'        # keep the timings
-  stack bench --benchmark-arguments '--baseline before.csv'   # compare with them
+  stack bench haskoin-core                                                 # at -O1, as the package builds by default
+  stack bench haskoin-core --ghc-options -O2                               # at -O2
+  stack bench haskoin-core --benchmark-arguments '-p /All.serial/'         # one group
+  stack bench haskoin-core --benchmark-arguments '--csv before.csv'        # keep the timings
+  stack bench haskoin-core --benchmark-arguments '--baseline before.csv'   # compare with them
   ```
 
   Each line shows the memory allocated next to the time. The time of an encoder of a few bytes is mostly the time it
@@ -3528,25 +3775,15 @@ description: |
 
   ### Contributing
 
-  Pull requests are welcome.
-
-  - Format the code with [Ormolu](https://github.com/tweag/ormolu).
-    `haskell-format`, from [jprupp/tools](https://github.com/jprupp/tools),
-    does this for every Haskell file in the repository.
-  - Add tests for the behaviour you change.
-  - Keep every line shorter than 120 characters, and add nothing to the
-    comment check of `haskell-dev docs`. CI checks both, on what a change
-    adds: `known-doc-problems.txt` lists the problems of the comments from
-    before. When you fix one, take its line out of the file; the check says
-    which ones are gone.
-  - Describe the change under the next version in `CHANGELOG.md`. The file follows
-    [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and versions follow
-    [Semantic Versioning](https://semver.org/).
+  Follow the [contribution guide](https://github.com/jprupp/haskoin/blob/master/CONTRIBUTING.md).
+  This package uses [Semantic Versioning](https://semver.org/).
 
   ## Related projects
 
   - [haskoin-store](https://github.com/jprupp/haskoin-store) indexes the block chain
     and serves it over a REST API.
+  - [haskoin-client](https://github.com/jprupp/haskoin-client) holds the data formats, the endpoints and the HTTP
+    client of that API. It was part of this package up to version 4.0.0.
   - [secp256k1-haskell](https://github.com/jprupp/secp256k1-haskell) is the binding
     to libsecp256k1 that this library uses.
 
@@ -3555,25 +3792,20 @@ description: |
   Haskoin Core is released under the
   [MIT License](https://github.com/jprupp/haskoin-core/blob/master/LICENSE).
 description-type: markdown
-hash: 75142a498fed06745d9d3a4a9cbf2cebc29b210901795dcf135e02797589ee63
+hash: ad0bdafa9d808b3bda05ca4a513e0a7754ff01f2a48a95f18438ce5e4d043c36
 homepage: http://github.com/jprupp/haskoin-core#readme
-latest: 4.0.0
+latest: 5.0.0
 license-name: MIT
 maintainer: jprupp@protonmail.ch
 synopsis: Bitcoin and Bitcoin Cash library for Haskell
 test-bench-deps:
   HUnit: '>=1.6.0.0 && <1.7'
-  QuickCheck: '>=2.13.2 && <2.18'
-  aeson: '>=1.4.6.0 && <2.3'
+  QuickCheck: '>=2.13.2 && <2.20'
   base: '>=4.20 && <5'
-  base64: '>=1.0 && <2.2'
-  binary: '>=0.8.8 && <0.9'
-  bytes: '>=0.17 && <0.18'
   bytestring: '>=0.11 && <0.13'
-  cereal: '>=0.5.8 && <0.6'
-  containers: '>=0.6.2.1 && <0.8'
+  bytewise: '>=0.1 && <0.2'
+  containers: '>=0.6.2.1 && <0.9'
   crypton: '>=1.0.0 && <2.4'
-  data-default: '>=0.7.1.1 && <0.9'
   deepseq: '>=1.4.4.0 && <1.6'
   directory: '>=1.3 && <1.4'
   filepath: '>=1.4 && <1.6'
@@ -3581,24 +3813,11 @@ test-bench-deps:
   haskoin-core: '>=0'
   hspec: '>=2.10.0 && <2.12'
   hspec-core: '>=2.10.0 && <2.12'
-  http-types: '>=0.12 && <0.13'
-  lens: '>=4.18.1 && <5.4'
-  lens-aeson: '>=1.1 && <1.3'
   network: '>=3.1.1.1 && <3.3'
-  process: '>=1.6 && <1.7'
   ram: '>=0.22.0 && <0.23'
-  secp256k1-haskell: '>=3.2.0 && <3.3'
-  string-conversions: '>=0.4.0.1 && <0.5'
+  secp256k1-haskell: '>=3.3.0 && <3.4'
   tasty-bench: '>=0.3 && <0.6'
   temporary: '>=1.3 && <1.4'
-  testbed: '>=0.1.0 && <0.4'
+  testbed: '>=0.4 && <0.5'
   text: '>=2.0 && <2.2'
-  time: '>=1.9.3 && <1.15'
-  unix: '>=2.8 && <2.9'
-  unordered-containers: '>=0.2.10.0 && <0.3'
   vector: '>=0.12.1.2 && <0.14'
-  wai: '>=3.2 && <3.3'
-  warp: '>=3.4 && <3.5'
-  warpy: '>=0.1.0 && <0.2'
-  warpy-server: '>=0.1.0 && <0.2'
-  yaml: '>=0.11 && <0.12'
