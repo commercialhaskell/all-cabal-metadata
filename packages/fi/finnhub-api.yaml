@@ -1,0 +1,274 @@
+all-versions:
+- 0.1.0.0
+author: ''
+basic-deps:
+  aeson: '>=2.2 && <2.3'
+  async: '>=2.2 && <2.3'
+  base: '>=4.20 && <4.21'
+  bytestring: '>=0.12 && <0.13'
+  finnhub-api: '>=0'
+  network: '>=3.1 && <4'
+  parsec: '>=3.1 && <3.2'
+  scientific: '>=0.3.10 && <0.4'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.15'
+  websockets: '>=0.13 && <0.14'
+changelog: |
+  # Changelog
+
+  ## 0.1.0.0
+
+  - Add pure request builders and response interpretation for the 117 REST
+    operations in the Finnhub Swagger inventory. Typed views preserve the
+    original validated JSON where applicable.
+  - Ship the public `finnhub-api:transport` library. Its default HTTP client
+    supports 28 listed GET operations with per-key pacing, deadlines and
+    bounded retries. The support matrix lists additional account-scoped and
+    loopback dispatch. Provider access depends on the caller's account.
+  - Add WebSocket sessions for trades, news and press releases, with
+    subscription routing, bounded receive queues and reconnect policies.
+  - Include synthetic offline examples, HTTP and WebSocket loopback examples,
+    and an account verification dry run. Archive CI builds and tests both
+    Stack and Cabal source distributions and builds Haddock.
+changelog-type: markdown
+description: |
+  # Finnhub API
+
+  Finnhub API provides pure Haskell REST contracts and a public transport
+  library for HTTP requests and WebSocket sessions.
+
+  ## Installation
+
+  Add the core library to your Cabal package to construct requests and decode
+  responses offline. Applications that send requests or open streams can depend
+  on both libraries:
+
+  ```cabal
+  build-depends:
+      finnhub-api ^>=0.1.0.0,
+      finnhub-api:transport ^>=0.1.0.0
+  ```
+
+  The package is tested with GHC 9.10.3. See the [changelog](CHANGELOG.md)
+  for the scope of version 0.1.0.0.
+
+  ## Pure REST contracts
+
+  Construct a pure request with `Finnhub` and interpret a response supplied by your
+  application. Query entries and path segments contain raw text. Encode them once
+  when building a URL. An operation contains a method, path, query entries and an
+  optional JSON body. The API prefix is `/api/v1`.
+
+  ```haskell
+  {-# LANGUAGE OverloadedStrings #-}
+  import Finnhub
+
+  example = do
+    ticker <- symbol "SYNTH"
+    let operation = stockQuote ticker
+    pure (describeRequest operation, interpretResponse operation 200 "{\"c\":0}")
+  ```
+
+  The example produces an observed zero with an absent timestamp. A timestamp
+  would be expressed in seconds. A response provides no freshness guarantee.
+  Try the full offline example in [examples/Main.hs](examples/Main.hs). The
+  [consumer migration walkthrough](docs/migrations.md) shows how to select one
+  company identifier and handle a structured provider failure.
+
+  Use `restEndpoints` and `restQueryParameters` to discover the additional
+  offline operations and their accepted arguments. For example,
+  `restOperation InsiderTransactions [("symbol", QueryText "")]` constructs
+  the latest-transactions query. The endpoint requires that key even when its
+  value is empty. Optional parameters are omitted when absent.
+
+  The provider limits institutional ownership and portfolio data to one year
+  at a time. The offline builders check ISO dates and their ordering.
+  Local enforcement of the one-year window is unverified.
+
+  `aiChat` and `searchInFiling` build JSON POST requests. AI Chat supports
+  ordinary JSON and rejects streaming requests. Its `relatedQueries` and
+  `widgets` arrays retain string and object entries in order. The
+  `company-profile` result retains `employeeTotal` as a JSON number or string
+  according to the supplied response. `technicalIndicatorWithOptions` appends
+  named query options to the indicator GET.
+
+  See the [operation list](derived/operations.md) for access and verification
+  evidence. The [requirements](docs/requirements.md) connect the examples to the
+  status rules, request modes and response interpretations. The
+  [bounded model checks](docs/requirements.md#bounded-model-checks) describe the
+  explored states and their Haskell replay. The
+  [support matrix](derived/support.md) distinguishes default, account-scoped
+  and loopback HTTP coverage. Provider access depends on the endpoint and
+  account. Public examples and CI use synthetic inputs.
+
+  ## HTTP quote example
+
+  Depend on `finnhub-api:transport` to import `Finnhub.Client`. Use
+  `withClient` to share a connection manager across calls and `execute` with
+  a typed operation. The transport enables the 28 initial listed GETs. The
+  `FinnhubHTTPS` endpoint sends the token in the request header. For a local
+  demonstration, `cabal run finnhub-http-example` starts a loopback peer,
+  uses a synthetic token and checks the resulting requests and responses.
+
+  Use one client per key to share its request budget. The default allows
+  60 requests per rolling minute and at most 30 per rolling second.
+  `withClientPolicy` accepts a different plan limit, timeouts, a body limit
+  and an optional retry budget. The execution deadline includes pacing and
+  retry waits. A retry of an enabled GET takes another permit. For 429 and
+  transient service errors, a valid `Retry-After` delay is honored within
+  the configured cap. Longer delays leave the last HTTP error visible.
+
+  ## Typed discovery
+
+  Import `Finnhub.Discovery` to search for instruments, list symbols by venue,
+  or inspect market calendars and countries. Import `Finnhub.Typed` for
+  `typedValue` and `typedJSON`. Typed views retain the original validated JSON.
+
+  A typical search-to-quote flow starts with `searchSymbols "Acme" (Just "US")`.
+  After interpreting the search response, take a `hitSymbol` from `matches`,
+  check it with `symbol`, and pass it to `stockQuote`. The contract suite
+  runs this flow with a synthetic `SYN.A` instrument and observes a zero price.
+
+  See the [typed GET reference](docs/typed-get.md) for all 28 builders,
+  the earnings and filings examples, and access evidence.
+
+  ## Trade streams
+
+  `Finnhub.Stream` constructs subscribe and unsubscribe commands and decodes
+  incoming frames without I/O. A zero-volume row can represent a price update.
+  Timestamps are Unix milliseconds. Trade batches retain arrival order and
+  original fields. A quiet connection supplies no frame. A received
+  `TradeBatch []` is an explicit empty batch. [Finnhub trade stream](https://finnhub.io/docs/api/websocket-trades)
+
+  Use `Finnhub.Stream.Session.withSession` with a shared `SessionManager`
+  to multiplex subscriptions on one connection per key within that manager.
+  The default policy allows 50 subscriptions and uses a bounded receive
+  queue. A slow consumer applies backpressure. Reconnects restore the current
+  subscription set within the configured attempt budget. Subscribe and
+  unsubscribe acknowledge local state changes. The provider sends no
+  subscription acknowledgement. Frames for removed subscriptions are filtered.
+  The stream sends its key in the handshake query. Session errors exclude raw
+  handshake details.
+
+  Run `cabal run finnhub-stream-example` for a synthetic, two-symbol
+  consumer backed by a loopback WebSocket peer.
+
+  Trade, news and press-release subscriptions can share one session. Pass the
+  bare symbol to `newsSubscription` or `pressReleaseSubscription` to generate
+  the respective `subscribe-news` or `subscribe-pr` command type.
+  Unsubscribe uses `unsubscribe-news` or `unsubscribe-pr`. All commands send
+  the symbol unchanged. News requires Premium access
+  for supported US and Canadian markets. Press releases require Enterprise.
+  [News stream](https://finnhub.io/docs/api/websocket-news) · [Press-release stream](https://finnhub.io/docs/api/websocket-press-releases)
+
+  The pure decoder preserves both `id` and `urlId` when supplied. It accepts
+  the `pr` tag and recognizes press-release rows under `news` when their
+  fields identify them as releases. Shared-only or mixed rows under the
+  `news` tag yield `AmbiguousNews`. The session routes rows by their family
+  and the symbols in `related` or `symbol`, so rows without routing symbols
+  remain available through the pure decoder. Article and full-text URLs stay
+  as metadata.
+
+  ### Historical prices on loopback
+
+  Use `Finnhub.Prices` for typed candles, stock trades, NBBO and TRACE bond
+  trades. Times are Unix seconds for candles and milliseconds for tick pages.
+  `nextPage` takes one validated response at a time and stops on a short page
+  or the reported total. The caller owns cancellation and the number of pages.
+
+  `withLocalClient` in `Finnhub.Client` explicitly enables the additional
+  price, technical and bond contracts for a localhost fixture. The default
+  client and account tests retain their existing allowlist. Check
+  `supportedLocalContracts` for the exact local coverage and the operation
+  catalog for provider access.
+
+  ### Financial statements and earnings estimates
+
+  `Finnhub.Statements` provides typed requests for standardized statements,
+  earnings estimates, the full company profile and institutional holdings.
+  Statement rows retain provider-defined line names and exact JSON values.
+  An estimate can have a fiscal period with a missing range endpoint. The
+  full profile preserves numeric and text employee counts as distinct values.
+
+  Finnhub documents a one-year results limit for institutional portfolio
+  queries. Supply explicit date bounds and choose smaller windows if
+  necessary. The client sends the supplied dates as written. Institutional
+  queries have no page token, and an empty collection terminates that query.
+  The [typed fixtures](test/StatementsSpec.hs) run from both source archives.
+
+  ### Fund holdings and economic series
+
+  `Finnhub.Funds` exposes typed ETF and mutual fund holdings, including the
+  reported snapshot date, security identifiers and decimal weights. Use
+  `SnapshotOn` for an ETF date or `LatestOffset` for a page of the latest
+  holdings. Keep each result with its snapshot date.
+
+  Use `economicCodes` to find a series by country and unit, then pass its
+  exact code to `economicSeries`. The returned dates and sparse observations
+  retain the provider's spacing and order.
+
+  ### Alternative data and ordinary AI Chat
+
+  AI Chat is available through the loopback client for ordered JSON turns
+  with streaming disabled. Text and object entries in response metadata stay
+  in order. Newsroom, transcript, slide and recording links remain response
+  metadata and cause no additional requests.
+
+  | Operation ID | Local evidence | Live observations for this milestone | Provider access |
+  | --- | --- | --- | --- |
+  | bank-branch | Loopback GET | None | Paid |
+  | congressional-trading | Loopback GET | None | Paid |
+  | earnings-call-live | Loopback GET | None | Paid |
+  | company-earnings-quality-score | Loopback GET | None | Paid |
+  | company-esg-score | Loopback GET | None | Paid |
+  | company-historical-esg-score | Loopback GET | None | Paid |
+  | investment-themes | Loopback GET | None | Paid |
+  | stock-presentation | Loopback GET | None | Paid |
+  | social-sentiment | Loopback GET | None | Paid |
+  | supply-chain-relationships | Loopback GET | None | Paid |
+  | transcripts | Loopback GET | None | Paid |
+  | transcripts-list | Loopback GET | None | Paid |
+  | newsroom | Loopback GET | None | Paid |
+  | revenue-breakdown2 | Loopback GET | None | Paid |
+  | ai-chat | Loopback JSON POST | None | Paid |
+  | airline-price-index | Pure fixture, dispatch held | None | Unconfirmed, outside menu |
+  | covid-19 | Pure fixture, dispatch held | None | Unconfirmed, outside menu |
+
+  Provider access labels come from the [operation inventory](derived/operations.md).
+
+  ### Global Filings Search
+
+  The [offline Global Filings walkthrough](docs/migrations.md#search-and-download-global-filings-offline)
+  covers numbered search pages, ordered symbol aliases and opaque downloads.
+  The loopback client can exercise these operations with synthetic data.
+  International filings has its own explicit local opt-in.
+
+  ### Free account rehearsal
+
+  The [account verification guide](docs/account-verification.md) covers
+  the three-route loopback rehearsal and permissions needed for a separate
+  live session. The executable defaults to usage. Its opt-in mode accepts
+  only a local fixture port.
+description-type: markdown
+hash: c294a0dc96bfae499b10fa3f55402a1f2e689c5e071547ee52947faa5008cbc7
+homepage: https://github.com/black-belt-badger/finnhub-api#readme
+latest: 0.1.0.0
+license-name: BSD-3-Clause
+maintainer: Marek Dudek <marek.dudek@gmail.com>
+synopsis: Finnhub REST contracts and HTTP and WebSocket clients
+test-bench-deps:
+  Cabal: '>=3.12 && <3.15'
+  QuickCheck: '>=2.15 && <2.16'
+  aeson: '>=2.2 && <2.3'
+  async: '>=2.2 && <2.3'
+  base: '>=4.20 && <4.21'
+  bytestring: '>=0.12 && <0.13'
+  finnhub-api: '>=0'
+  hspec: '>=2.11 && <2.12'
+  hspec-core: '>=2.11 && <2.12'
+  http-types: '>=0.12 && <0.13'
+  network: '>=3.1 && <4'
+  template-haskell: '>=2.22 && <2.23'
+  text: '>=2.1 && <2.2'
+  time: '>=1.12 && <1.15'
+  websockets: '>=0'
