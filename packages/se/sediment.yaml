@@ -1,0 +1,411 @@
+all-versions:
+- 0.1.0
+author: JP Rupp
+basic-deps:
+  async: '>=2.2 && <2.3'
+  base: '>=4.18 && <5'
+  bytestring: '>=0.11.2 && <0.13'
+  bytewise: '>=0.1 && <0.2'
+  containers: '>=0.6 && <0.9'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.4 && <1.6'
+  stm: '>=2.5 && <2.6'
+  unix: '>=2.7 && <2.9'
+  vector: '>=0.13 && <0.14'
+  zstd: '>=0.1.3 && <0.2'
+changelog: |
+  # Changelog
+
+  All notable changes to this project will be documented in this file.
+
+  The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
+  and this project adheres to the
+  [Haskell Package Versioning Policy](https://pvp.haskell.org/).
+
+  ## [0.1.0] - 2026-12-31
+
+  ### Changed
+
+  - The blocks of the runs of a folder are compressed with zstd, each block alone.
+    The runs of mainnet's addresses and coins take 59 % and 67 % of the space, and
+    a lookup is still one read. The manifest is version 4. A folder of version 3
+    opens, with no new build: each fold or join writes the new tier compressed. A
+    program that knows only version 3 refuses the folder after that.
+  - `Sediment.Build` makes the checksums of its files as it writes them, and reads
+    no file back.
+  - `Sediment.Build.addRunParts` has one thread that writes the parts in their
+    order, beside the tasks that make them. A task no longer waits for the drive or
+    for the part before its own. The parts that wait for that thread are in memory
+    of the C heap, so they take no more than the memory that the caller gives.
+  - `Sediment.Build.addIndex` and `addIndexWith` take a count of tasks and the
+    memory that they share, and build the index on those tasks
+    (`Sediment.IndexParts`). The files have the same bytes as before, for any count
+    of tasks and any memory. A part of an index takes a third of the memory it
+    took, and an index of one part goes through a temporary file as well.
+  - `Sediment.Seeded.pokeKeyed128` writes the hash of 128 bits straight to memory.
+  - `Sediment.Drive.writeAt` names its place in the call of the system, so several
+    threads can write through one descriptor.
+  - `closeBlockWriter` gives the checksum of the file with its table.
+    `Sediment.Zstd.compressedAll`, of many blocks at once, replaces `compressed`.
+  - `joinAbove` counts the bytes of the file of the recent tier, compressed.
+  - `RunEntry` and `RunFile` have a `form`: `Plain` or `Zstd`. `RunFile` is of
+    `Sediment.Blocks`, and `Sediment.Handle` gives it as before.
+
+  ### Fixed
+
+  - A folder that was closed can be opened again at once, also while another thread
+    of the process starts a program (`Sediment.Lock.releaseLock`). That program had a
+    copy of the lock until it ran, and the folder was refused with `LockHeld`.
+  - `Sediment.Checksum.addBytes` copies the bytes that it keeps before it returns.
+    It copied them at its next use, so memory freed or changed in between gave a
+    wrong checksum. No caller before the index of several tasks did that.
+  - A run in writing no longer keeps about a byte of memory for each byte
+    written: a run of 400 MB held 396 MiB, and now 4.
+  - The recent layer merges its segments from bytes to bytes, with no object of
+    the heap for a record: a push that merges many blocks takes far less time.
+
+  ### Added
+
+  - `Sediment.Build.addRunParts`: a run written from parts that several tasks make,
+    compress and write at once (`Sediment.RunParts`), with its checksums made
+    meanwhile. It reads as one of `addRun`.
+  - `Sediment.Checksum`: `noBytes`, `addBytes` and `checksumSoFar`, the checksum of a
+    file that is being written. `Sediment.Run.movedKeys`: a piece of a table of
+    first keys, for the place of its part in the file.
+  - `Sediment.HashIndex.cutRecords` and `buildPartInPlace`: the records and a part of
+    a hash index made in memory of the caller, with no object of the heap for a
+    record. `Sediment.Seeded.keyedWord` (`keyed` as a number) and
+    `Sediment.Drive.startToDrive` serve them.
+  - Checksums: the manifest is version 3. Each file that is never changed once
+    written (`.idx`, `.dir`, `.run`, `.keys`) has an XXH64 in the manifest
+    (`Sediment.Checksum`), taken when the file is written. A fold or a join checks
+    the old files it reads, and `Sediment.Verify.verify` checks a whole folder;
+    nothing is checked on open or on a read. A mismatch stops with an error that
+    names the file. Arrays, slots and the undo list have none. Folders of version
+    2 are refused and must be built again. `xxhsum -H64 FILE` prints the same
+    value.
+  - The pieces of a store for data that only grows, moved out of haskoin-indexer:
+    arrays of fixed records (`Sediment.Array`), slots filled in place with their
+    undo list (`Sediment.Slots`), sorted runs in blocks of 4 kB with a table of
+    first keys (`Sediment.Run`), records sorted in memory (`Sediment.Packed`),
+    the fold of a recent layer into its base and the join of the two
+    (`Sediment.Settle`, `Sediment.Fold`, `Sediment.Join`), the first build of a
+    folder in bulk (`Sediment.Build`), a text manifest (`Sediment.Manifest`),
+    reads at a place from the page cache first (`Sediment.File`,
+    `Sediment.CacheFirst`), several reads at once (`Sediment.Parallel`), durable
+    writes (`Sediment.Drive`), the files and tasks of a build (`Sediment.Buckets`,
+    `Sediment.Tasks`), a sort kernel in C (`Sediment.Sort`) and numbers of
+    varying length (`Sediment.Vlq`).
+  - `Sediment.Slots`: slots with a stamp and a bound, for a store whose views
+    read the file while a fold fills it: `readSlots` hides a slot whose stamp is
+    empty or at or above the bound of the view; `growSlots` adds empty slots;
+    `fillSteps` and `fillForFold` write the undo list of a fold (`UndoList`, its
+    generation and the slots of each table), the fills and the sync, in that
+    order, and refuse a stamp below the bound before the fold or not below the
+    one it commits; `takeBack` sets back what a fold that did not commit filled,
+    torn fills included, and cuts the file to the count of its manifest.
+  - `Sediment.HashIndex`: a hash index from a key to the few payloads whose
+    fingerprints match, with a directory of buckets in memory. An index that
+    grows gains buckets: `layoutFor` gives a small index a wider fingerprint
+    (`knownBits`), so that a fold or a join can make it again from its own
+    records with the buckets of its count.
+  - `Sediment.Seeded`: a random seed and SipHash-2-4 in Haskell (`keyed`: 8 bytes;
+    `keyed128`: the 128-bit variant, 16 bytes), checked against
+    the published outputs. `HashLayout` has a new field, `cut`: `AsIs` for keys
+    that are hashes already, or `Seeded seed` to hash each key first, for keys
+    that others can choose. A seeded index takes keys of any length.
+  - `Sediment.Manifest.Typed`: the manifest of a folder as a value, in version 3
+    of the format (generation, seed, keep, step, arrays, slots with stamp and
+    bound, indexes and runs by tier, tags), written and read on the line codec of
+    `Sediment.Manifest`, with a reason for each refusal. `formatName` and
+    `formatVersion` are the name and the version on the first line of each
+    manifest that it writes, for a caller that tells an older folder from a newer
+    one.
+  - `Sediment.Schema`: the tables of a folder (arrays, slots, indexes and runs
+    with their `combine`), and `Step`, what one block adds to them.
+  - `Sediment.Recent`: the recent layer as an immutable value on the floor of the
+    files. Segments of consecutive steps, each table one byte string of records
+    sorted by key and step; the two newest merge when the newer covers at least
+    as many steps. `push` (the next height only; it refuses a
+    step that grows or fills a slots table and gives it no bound, a bound that
+    falls, and a fill whose stamp is the empty one or is not from the bound before
+    up to the step's), `rollback` (`TooDeep` below
+    the floor), `takeOldest` (what a fold writes, combined per key), and reads of
+    array records, slots, index candidates and run keys, combined older first.
+  - Reads of many keys: `finds` reads a list of keys of a run table at once.
+    `prefixOfKey` and `candidatesAt` read a hash index in two steps, for a caller
+    that hashes a key once; `readInto` reads into memory that the caller has;
+    `firstRecordWhere` searches records of one size.
+  - `Sediment`, the handle of a folder (`Sediment.Handle` holds its insides, for
+    the fold): `open` takes `writer.lock`, makes a new folder empty or refuses one
+    of another version, keep or schema, or one that holds files of tables and no
+    manifest (`NoManifest`; `create` of a build: `TablesThere`), and takes the folder back to its manifest
+    (the undo list, the counts, the files that no manifest names); `push` and
+    `rollback` publish a new view in one swap; `current` and `release` count the
+    views of a manifest's files, which close with the last one, and `withView`,
+    `withPushed` and `withRolledBack` let a view go also after an exception; a
+    read of a view that was released throws; reads over the
+    files and the layer through tables checked once by name. `Sediment.RunRecord`
+    writes and reads the records of a sorted run.
+  - `Sediment.Build`: the first build of a folder from nothing. `create` takes
+    `writer.lock` of a folder with no table; the caller writes the arrays and
+    slots at `pathOf`, and `addRun` and `addIndex` take records from any number of
+    threads and sort them in memory or through bucket files; `commit` writes the
+    manifest, and the folder then opens with the handle; it refuses a bound above
+    the empty stamp of its table. `seedOf` gives the seed
+    of the seeded indexes; `abandon` gives up the build and lets go of the lock.
+  - `Sediment.Settle`: `maintain` folds the oldest steps of the layer to the
+    files once it holds `keep + foldEvery`, down to `keep` (undo list, arrays and
+    new slots, fills, new recent tiers, each synced, then the manifest's rename),
+    else joins the recent tier of one table that passes `joinAbove` into its
+    base, dropping the keys that are gone. Both read, merge
+    and write a piece of 256 KiB of each tier at a time, so the memory they take
+    does not grow with the tiers, but for the tables of first keys. Pushes and rollbacks go on during it;
+    a rollback below a running fold is `TooDeep`; `close` waits for it. A handle
+    whose manifest is not the one on the drive refuses upkeep until it is opened
+    again. A read
+    combines a run key's values from an empty value, so a key that is not there
+    is one that is gone.
+  - `Sediment.Key`: a key compared with the keys inside a string of records, eight
+    bytes at a time and without a slice for each.
+
+  ### Removed
+
+  - `stack.yaml` and `flake.nix`: those of [jprupp/haskoin](https://github.com/jprupp/haskoin)
+    build the package.
+changelog-type: markdown
+description: |
+  # sediment: a store for data that only grows, for Haskell
+
+  Sediment holds the pieces of a store for data that is mostly added and
+  seldom changed, such as the index of a block chain. It keeps the data in flat
+  files on the drive and a little of it in memory. There is no log to replay.
+  A writer adds records at the end of its files, folds a small recent layer
+  into a large sorted base now and then, and commits by renaming one text
+  file, the manifest. Words with a special meaning here (folder, step, layer, fold, join, manifest, view) are defined in "Words used".
+
+  It was moved out of [haskoin-indexer](https://github.com/jprupp/haskoin-indexer),
+  which serves the Bitcoin block chain from it. It knows nothing of Bitcoin.
+
+  ## Words used
+
+  | Word | Meaning |
+  | --- | --- |
+  | folder | The directory that holds a whole store: its files, the manifest and `writer.lock`. One process at a time writes it. |
+  | step | What one block adds to the tables, numbered by its height and named by its hash. Steps arrive in order. |
+  | layer | The newest steps, in memory only. A push adds a step to it, a rollback takes steps off it. Nothing is written to the drive for either. |
+  | settled | In the files. The manifest names the newest settled step; the layer holds the steps above it. |
+  | fold | The upkeep that writes the oldest steps of the layer to the files, once the layer holds `keep + foldEvery` steps, so that `keep` stay. A reorganisation deeper than `keep` steps cannot be undone: build the store again. |
+  | join | The upkeep that merges the small recent tier of a keyed table into a new base, once the file of that tier passes `joinAbove` bytes. |
+  | table | A named set of records in a folder. There are four kinds: *arrays* (records of one size, only ever added), *slots* (records of one size, added empty and filled once), *indexes* (a key gives a few candidate records) and *runs* (records sorted by a key of one size). |
+  | tier | A keyed table (an index or a run) has two: a large *base*, written by the first build and by a join, and a small *recent* tier, written again by each fold. |
+  | generation | A number in the manifest that rises with each commit. The files of an index or a run carry the generation that wrote them, as in `txids.397.idx`. |
+  | undo list | The file `undo`, which a fold writes before it fills slots in place, so that a start after a crash can set those fills back to empty. |
+  | manifest | One text file that names the files in use and the settled step. Renaming a new one over the old is the only commit. |
+  | view | An unchanging picture: the files of one manifest and one value of the layer. A reader takes one, answers from it alone and lets it go. |
+  | stamp, bound | A slot is added empty and filled once, later, in place. A filled slot starts with a stamp that grows with age. A table of slots has a bound that only rises, and a view takes a slot as filled only if its stamp is below the bound of the view. A fold fills slots at or above the old bound, so no view sees a fill that did not commit. |
+
+  ## The manifest
+
+  The file `manifest` in the folder is text: a first line `sediment-manifest 4`,
+  then one line for each fact, then a line `end`. A writer makes the next one as
+  `manifest.new`, syncs it and renames it over `manifest`. These lines are
+  written in this order (a reader takes them in any order):
+
+  | Line | Fields |
+  | --- | --- |
+  | `generation N` | The generation of the manifest. |
+  | `seed HEX` | 32 digits of lower-case hex: the secret seed of the seeded indexes. |
+  | `keep N` | The `keep` of the folder's options. A folder opened with another `keep` is refused. |
+  | `step HEIGHT HASH` | The settled step; left out for a folder with no step yet. |
+  | `array NAME FILE RECORD-SIZE COUNT` | An array. |
+  | `slots NAME FILE RECORD-SIZE stamp STAMP-SIZE COUNT bound BOUND` | A table of slots. |
+  | `index NAME TIER INDEX-FILE DIRECTORY-FILE BUCKET-BITS FINGERPRINT PAYLOAD COUNT INDEX-CHECKSUM DIRECTORY-CHECKSUM [seeded]` | One tier of an index. |
+  | `run NAME TIER FILE KEYS-FILE KEY-SIZE COUNT CHECKSUM KEYS-CHECKSUM [zstd]` | One tier of a run. The count is the bytes of its file; `zstd` says that its blocks are compressed. |
+  | `tag KEY VALUE` | A word that the user of the folder keeps with it. |
+
+  The file names are `NAME.arr`, `NAME.slt`, `NAME.G.idx` with `NAME.G.dir`, and
+  `NAME.G.run` with `NAME.G.keys`, where `G` is the generation. A name is made of
+  ASCII letters, digits, `-` and `_`. A manifest with no `end`, a missing
+  `generation`, `seed` or `keep` line, a line it does not know, a name twice or a
+  number out of its range is refused, as is a version that is neither 4 nor 3.
+
+  ## Compressed runs
+
+  The records of a run are cut into blocks of at most 4,096 bytes, and each block
+  is compressed alone with zstd (level 1). The table of first keys, in memory, has
+  the offset of each compressed block, so a lookup is still one search in memory
+  and one read. On the runs of mainnet's addresses and coins the files take 59 %
+  and 67 % of the space. A lookup whose block is on the drive takes up to
+  a fifth longer (108 µs for 91 with the coins, 95 for 92 with the addresses); one
+  whose block is in memory takes 5 to 9 µs in place of 2 to 3.
+
+  A folder of version 3, whose runs are not compressed, opens and reads as
+  before. Its first fold or join writes the manifest as version 4, and each new
+  tier of a run compressed, so the base is compressed at its next join. A program
+  that knows only version 3 then refuses the folder.
+
+  ## Checksums
+
+  A file that is never changed once written has an
+  XXH64 in the manifest, in 16 digits of lower-case hex:
+
+  ```
+  index txids base txids.397.idx txids.397.dir 23 2 4 1468167077 91b1c4e80d2f7a36 0c5de2a9b8147f63 seeded
+  run addresses base addresses.397.run addresses.397.keys 16 104000000000 7af3082c5de1946b 28c9b7f0461ea3d5 zstd
+  ```
+
+  An index has two checksums (`.idx` and `.dir`), a run has two (`.run` and
+  `.keys`).
+
+  - **Covered:** the `.idx`, `.dir`, `.run` and `.keys` files. The checksum is
+    taken when the file is written. The first build (`Sediment.Build`) makes it of
+    the bytes as it writes them; a fold or a join reads the new file once, before
+    it is synced.
+  - **Not covered:** arrays and slots (a fold changes them in place), the undo
+    list, and damage in memory before a file is written. A checksum finds a file
+    that changed after it was written; it does not find a wrong value that was
+    written.
+  - **Of what:** the bytes of the file, so of a run as it is compressed.
+  - **When it is checked:** before a fold or a join reads old files to write new
+    ones, and by `Sediment.Verify.verify`, which can run beside a running
+    program. Never when the folder is opened, and never when a read is answered.
+  - **A mismatch** stops the fold, the join or the command with an error that
+    names the file. Nothing is repaired, retried or skipped. Build the folder
+    again. The folder does not remember the damage: after a `FileDamaged` the
+    program stops calling `maintain`, or it reads the same files again each time.
+  - **A fold or a join** checks what it then reads: the open files, and the tables
+    in memory. It reads the records a second time to merge them, and that read is
+    not checked.
+  - **Version 2 folders** are refused as another version. They must be built
+    again; there is no migration.
+  - `xxhsum -H64 FILE` prints the same value as the manifest holds for FILE.
+
+  ## After a crash
+
+  - **Safe:** everything up to the settled step. The manifest is written and
+    synced after the files it names and renamed last, so it is whole whenever it
+    exists. At the next `open` the folder is taken back to it: the fills of a
+    fold that did not commit are set back to empty, the records it appended are
+    cut off, and files that no manifest names are deleted.
+  - **Not kept:** the layer. A crash or a close loses the steps above the settled
+    one. The caller reads `settled` after `open` and pushes them again from its
+    own source, such as the block files of a node.
+  - **Not covered:** a folder changed by hand, one on a network file system, and a
+    drive that loses writes it said it had synced. A file damaged later is found
+    only by a checksum (see Checksums), not by `open`. `open` refuses a folder that
+    holds table files and no manifest, and changes nothing in it.
+
+  ## An example
+
+  One sorted run, `balances`, with a key of 8 bytes; of two values for a key, the
+  newer wins. The code below is compiled and run by `test/Sediment/ExampleSpec.hs`.
+
+  ```haskell
+  import Sediment qualified as S
+
+  schema :: S.Schema
+  schema =
+    S.Schema
+      { S.arrays = [], S.slots = [], S.indexes = [],
+        S.runs = [S.RunSpec {S.name = "balances", S.keySize = 8, S.combine = \_key _older newer -> newer}]
+      }
+
+  options :: S.Options
+  options = S.Options {S.keep = 100, S.foldEvery = 144, S.joinAbove = 2 * 1024 * 1024 * 1024}
+
+  -- A step for block n that sets the value of one key.
+  step :: Word -> ByteString -> S.Step
+  step n value =
+    S.Step
+      { S.id = S.StepId {S.height = fromIntegral n, S.hash = "hash" <> value},
+        S.appended = [], S.grown = [], S.fills = [], S.bounds = [],
+        S.entries = [], S.records = [("balances", [("account1", value)])],
+        S.tags = []
+      }
+
+  example :: FilePath -> IO (Maybe ByteString)
+  example folder = do
+    Right store <- S.open folder schema options
+    Just balances <- pure (S.runTable store "balances")
+    _ <- S.withPushed store (step 0 "ten") (const (pure ()))
+    _ <- S.withPushed store (step 1 "twelve") (const (pure ()))
+    _ <- S.maintain store -- folds or joins when due; here nothing is
+    answer <- S.withView store (\view -> S.find view balances "account1")
+    S.close store
+    pure answer -- Just "twelve"
+  ```
+
+  ## The pieces
+
+  | Module | What it holds |
+  | --- | --- |
+  | `Sediment` | The handle of a folder, and the place to start: open with its recovery, push, rollback, views let go also after an exception, and reads that give the files' answer and the layer's over it, of one key (`find`), of many at once (`finds`) or of a range. `Sediment.Handle` holds its insides, for the fold. |
+  | `Sediment.RunRecord` | A record of a sorted run: its key, the length of its value and the value; an empty value is a key that is gone. |
+  | `Sediment.Array` | Records of a fixed size, the record at number N at N × size. |
+  | `Sediment.Slots` | Slots of a fixed size filled once in place. Each starts with a stamp, and a view sees only the slots stamped below its bound. The undo list, written before the fills, lets a start after a crash take back what a fold did not commit. |
+  | `Sediment.HashIndex` | A hash index: a key gives the few payloads whose fingerprints (2 bytes in a large index, more in a small one) match in its bucket. The directory of the buckets stays in memory. |
+  | `Sediment.Seeded` | SipHash-2-4 under a random seed, in Haskell (`keyed`, and `keyed128` with 128 bits of output): keys that others can choose go through it before an index cuts them (`Seeded` in `HashIndex`). |
+  | `Sediment.Run` | A sorted run: records that start with a key of one size, in blocks of 4 kB at most, and the first key of each block in memory, so that a key takes one read. |
+  | `Sediment.Blocks` | The file of a run: its blocks compressed, read and written. |
+  | `Sediment.RunParts` | The files of a run made by several tasks at once, each a part of its records, and written in order by one thread, with the checksums made meanwhile. |
+  | `Sediment.IndexParts` | The file of a hash index written by several tasks at once, from files of its records in any order, within a given memory. |
+  | `Sediment.Zstd` | One block compressed with zstd, and read back, with contexts that are used again. |
+  | `Sediment.Key` | A key compared with the keys inside a string of records, eight bytes at a time, and the search of sorted records for a key. |
+  | `Sediment.Packed` | Records of one size sorted in memory: the tip layer of haskoin-indexer, which is not the recent layer of the handle. |
+  | `Sediment.Schema` | The tables of a folder (arrays, slots, indexes, runs with their `combine`) and the `Step` that one block adds to them. |
+  | `Sediment.Recent` | The recent layer: the steps above the settled ones as one immutable value, in segments of sorted records merged by size; push, rollback, take-oldest for a fold, and reads that combine the few records of a key. |
+  | `Sediment.Settle` | `maintain`: the fold of the oldest steps into the files, and the join of a recent tier into its base. |
+  | `Sediment.Fold` | What a fold shares with any store: a recent run written again from the one before it, and the removal of files that no manifest names. |
+  | `Sediment.Join` | What a join of a run needs: the base and the recent tier cut at the same keys, and the parts merged by several threads. |
+  | `Sediment.Manifest` | The manifest: lines of words, a version, and the checks of its lines. Its rename is the commit. |
+  | `Sediment.Manifest.Typed` | The manifest of a folder as a value, version 4: generation, seed, step, and every array, slots table, index and run with its files, counts and checksums. |
+  | `Sediment.Checksum` | XXH64 of a file, read in pieces (about 1 MiB of memory), or of bytes added as they are written. |
+  | `Sediment.Verify` | `verify`: checks every checksummed file of a folder against its manifest. `checkFile` checks one. |
+  | `Sediment.File`, `Sediment.CacheFirst` | Files read at a place with `pread`, from the page cache first and from the drive only when needed. Never `mmap`. |
+  | `Sediment.Parallel` | Many reads at once, with the reads already in memory done in the thread of the caller. |
+  | `Sediment.Drive` | Durable writes, renames and syncs. |
+  | `Sediment.Build` | The first build of a folder from nothing, in bulk, with its threads (`addRunParts` for a large run, `addIndex` for an index); `commit` writes the manifest. |
+  | `Sediment.Buckets`, `Sediment.Tasks` | The bucket files and the worker threads of a build. |
+  | `Sediment.Lock`, `Sediment.Names` | `writer.lock` of the one writer, and the names of the files of a folder. |
+  | `Sediment.Sort` | A sort of fixed-size records by a key at an offset, in C. |
+  | `Sediment.Vlq` | Numbers of varying length. |
+
+  All of it is plain `IO`; a failure is a value (`Either`) or an exception that
+  says which file and why.
+
+  ## Install
+
+  Add `sediment` to your dependencies, or `sediment-0.1.0` to `extra-deps` in
+  `stack.yaml` if your Stack snapshot lacks it.
+
+  ## Building
+
+  Follow the [Haskoin development guide](https://github.com/jprupp/haskoin/blob/master/DEVELOPMENT.md).
+  In `repos/sediment`, run `haskell-dev test`.
+  Run `cbits/check/run.sh` to check the C code separately.
+
+  ## Licence
+
+  MIT; see `LICENSE`.
+description-type: markdown
+hash: 8765fe4f6b7303866b23c1434210d4184f71ffa99240f351736154e22affecfb
+homepage: https://github.com/jprupp/sediment#readme
+latest: 0.1.0
+license-name: MIT
+maintainer: jprupp@protonmail.ch
+synopsis: A store for data that only grows, in flat files and sorted runs
+test-bench-deps:
+  QuickCheck: '>=2.13 && <2.20'
+  async: '>=2.2 && <2.3'
+  base: '>=4.18 && <5'
+  bytestring: '>=0.11.2 && <0.13'
+  containers: '>=0.6 && <0.9'
+  directory: '>=1.3 && <1.4'
+  filepath: '>=1.4 && <1.6'
+  hspec: '>=2.7 && <2.12'
+  sediment: '>=0'
+  stm: '>=2.5 && <2.6'
+  text: '>=2.0 && <2.2'
+  unix: '>=2.7 && <2.9'
+  vector: '>=0.13 && <0.14'
